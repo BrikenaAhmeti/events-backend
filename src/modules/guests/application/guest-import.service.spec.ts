@@ -33,6 +33,13 @@ describe('GuestImportService', () => {
     });
   });
 
+  it('keeps seat and hotel room assignments from an uploaded guest list', async () => {
+    const preview = await service.preview(
+      csv('Guest Name,E-mail,Seat Number,Hotel Room\nAvery Stone,avery@example.test,B12,406'),
+    );
+    expect(preview.validRows[0]).toMatchObject({ seatNumber: 'B12', hotelRoom: '406' });
+  });
+
   it('detects duplicate and invalid rows before confirmation', async () => {
     const preview = await service.preview(
       csv(

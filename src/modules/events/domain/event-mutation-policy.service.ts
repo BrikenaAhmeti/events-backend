@@ -49,6 +49,27 @@ export class EventMutationPolicyService {
     );
   }
 
+  assertScheduleMutable(actor: AuthenticatedActor, event: ManagedEvent): void {
+    if (!this.hasPermission(actor, event, Permission.EVENT_EDIT))
+      this.authorization.assert(actor, event.clientId, Permission.EVENT_EDIT);
+    if (['CANCELLED', 'ARCHIVED'].includes(event.status) ||
+      (event.endAt && event.endAt < new Date()))
+      throw new ApplicationError(409, 'EVENT_CHANGES_CLOSED', 'The event schedule can no longer be changed.');
+    if (this.canMutateSchedule(actor, event)) return;
+    throw new ApplicationError(403, 'EVENT_OWNERSHIP_REQUIRED', 'Staff can change only events they created.');
+  }
+
+  canMutateSchedule(actor: AuthenticatedActor, event: ManagedEvent): boolean {
+    if (!this.hasPermission(actor, event, Permission.EVENT_EDIT)) return false;
+    if (['CANCELLED', 'ARCHIVED'].includes(event.status) ||
+      (event.endAt && event.endAt < new Date())) return false;
+    if (actor.platformRole === 'SUPER_ADMIN') return true;
+    const membership = actor.memberships.find(
+      (item) => item.clientId === event.clientId && item.status === 'ACTIVE',
+    );
+    return membership?.role === 'CLIENT_ADMIN' || event.createdByUserId === actor.userId;
+  }
+
   private hasPermission(actor: AuthenticatedActor, event: ManagedEvent, permission: Permission): boolean {
     if (this.authorization.can(actor, event.clientId, permission)) return true;
     const creatorEventPermissions: Permission[] = [

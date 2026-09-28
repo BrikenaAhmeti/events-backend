@@ -89,6 +89,14 @@ export class ConciergeService {
     }
     const privateContext = this.needsPrivateContext(question)
       ? [
+          ['Seat number', guest.metadata && typeof guest.metadata === 'object' && !Array.isArray(guest.metadata)
+            ? typeof guest.metadata.seatNumberEncrypted === 'string'
+              ? this.encryption.decrypt(guest.metadata.seatNumberEncrypted)
+              : typeof guest.metadata.seatNumber === 'string' ? guest.metadata.seatNumber : null : null],
+          ['Hotel room', guest.metadata && typeof guest.metadata === 'object' && !Array.isArray(guest.metadata)
+            ? typeof guest.metadata.hotelRoomEncrypted === 'string'
+              ? this.encryption.decrypt(guest.metadata.hotelRoomEncrypted)
+              : typeof guest.metadata.hotelRoom === 'string' ? guest.metadata.hotelRoom : null : null],
           ['Your arrangements', this.encryption.decrypt(guest.notesEncrypted)],
           ['Accommodation', this.encryption.decrypt(guest.accommodationEncrypted)],
           ['Travel', this.encryption.decrypt(guest.travelEncrypted)],

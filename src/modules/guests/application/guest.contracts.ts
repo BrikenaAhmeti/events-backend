@@ -14,6 +14,8 @@ export const guestSchema = z.object({
   accessibilityInformation: z.string().trim().max(2_000).optional(),
   accommodation: z.string().trim().max(2_000).optional(),
   travelInformation: z.string().trim().max(2_000).optional(),
+  seatNumber: z.string().trim().max(100).optional(),
+  hotelRoom: z.string().trim().max(100).optional(),
   metadata: z
     .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()]))
     .optional(),
@@ -27,13 +29,22 @@ export const chatGuestSchema = guestSchema.pick({
   company: true,
   guestGroup: true,
   notes: true,
+  seatNumber: true,
+  hotelRoom: true,
+  accommodation: true,
+  travelInformation: true,
+  dietaryInformation: true,
+  accessibilityInformation: true,
 });
 
 export function validChatGuests(candidates: Array<unknown> = []) {
   const guests = new Map<string, z.infer<typeof chatGuestSchema>>();
   const missingEmails: string[] = [];
   for (const candidate of candidates) {
-    const result = chatGuestSchema.safeParse(candidate);
+    const normalized = candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+      ? Object.fromEntries(Object.entries(candidate).filter(([, value]) => value !== null))
+      : candidate;
+    const result = chatGuestSchema.safeParse(normalized);
     if (result.success) guests.set(result.data.email, {
       ...guests.get(result.data.email), ...result.data,
     });

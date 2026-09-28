@@ -8,6 +8,7 @@ import {
   createEventSchema,
   eventListQuerySchema,
   scheduleItemSchema,
+  updateScheduleItemSchema,
   updateEventDetailsSchema,
 } from '../application/event.contracts';
 import {
@@ -21,6 +22,7 @@ import {
   UpdateEventDetailsCommand,
 } from '../application/event.messages';
 import { EventDirectoryService } from '../application/event-directory.service';
+import { ScheduleItemsService } from '../application/schedule-items.service';
 
 @ApiTags('Events')
 @Controller('events')
@@ -29,6 +31,7 @@ export class EventsController {
     private readonly commands: CommandBus,
     private readonly queries: QueryBus,
     private readonly directory: EventDirectoryService,
+    private readonly schedule: ScheduleItemsService,
   ) {}
 
   @Get()
@@ -84,6 +87,28 @@ export class EventsController {
     return this.commands.execute(
       new AddScheduleItemCommand(actor, requestId, eventId, scheduleItemSchema.parse(body)),
     );
+  }
+
+  @Patch(':eventId/schedule/:itemId')
+  updateSchedule(
+    @CurrentActor() actor: AuthenticatedActor,
+    @CurrentRequestId() requestId: string,
+    @Param('eventId') eventId: string,
+    @Param('itemId') itemId: string,
+    @Body() body: unknown,
+  ) {
+    return this.schedule.update(actor, requestId, eventId, itemId, updateScheduleItemSchema.parse(body));
+  }
+
+  @Delete(':eventId/schedule/:itemId')
+  @HttpCode(204)
+  removeSchedule(
+    @CurrentActor() actor: AuthenticatedActor,
+    @CurrentRequestId() requestId: string,
+    @Param('eventId') eventId: string,
+    @Param('itemId') itemId: string,
+  ) {
+    return this.schedule.delete(actor, requestId, eventId, itemId);
   }
 
   @Post(':eventId/publish')

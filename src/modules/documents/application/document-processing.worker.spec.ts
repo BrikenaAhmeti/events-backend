@@ -8,6 +8,52 @@ import type { DocumentTextExtractorService } from './document-text-extractor.ser
 import { DocumentProcessingWorker } from './document-processing.worker';
 
 describe('DocumentProcessingWorker', () => {
+  it('reads a scanned PDF with the model when text extraction is empty', async () => {
+    const documentId = '04c974f5-2aa9-4252-809a-e43cd8d746e0';
+    const eventId = 'c93d13bb-82e4-4d5a-9c59-ceefb15b6aa0';
+    const transaction = {
+      documentExtraction: { upsert: vi.fn().mockResolvedValue({}) },
+      documentChunk: { deleteMany: vi.fn().mockResolvedValue({}) },
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      document: { update: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma = {
+      document: { findUnique: vi.fn().mockResolvedValue({
+        id: documentId, eventId, clientId: 'client-a', event: { id: eventId },
+        originalName: 'scanned.pdf', objectKey: 'scanned.pdf', uploadedByUserId: 'organizer-a',
+      }), update: vi.fn().mockResolvedValue({}) },
+      $transaction: vi.fn((work: (value: typeof transaction) => unknown) => work(transaction)),
+      conversation: { findFirst: vi.fn().mockResolvedValue({ id: 'conversation-a' }) },
+      conversationMessage: { create: vi.fn().mockResolvedValue({ id: 'message-a', createdAt: new Date() }) },
+    };
+    const jobs = { claim: vi.fn().mockResolvedValue({ id: 'job-a', payload: { documentId } }), complete: vi.fn(), fail: vi.fn() };
+    const ai = {
+      extractEventInformation: vi.fn().mockResolvedValue({
+        event: { venue: 'Riverside Hall' }, facts: [], schedule: [], guests: [],
+      }),
+      embed: vi.fn().mockResolvedValue([[0.1, 0.2]]),
+    };
+    const worker = new DocumentProcessingWorker(
+      prisma as unknown as PrismaService, jobs as unknown as JobQueue,
+      { download: vi.fn().mockResolvedValue(Buffer.from('pdf')) } as unknown as FileStorage,
+      { extract: vi.fn().mockResolvedValue({ text: '', metadata: { pages: 1 } }),
+        chunks: vi.fn().mockReturnValue(['{"event":{"venue":"Riverside Hall"}}']) } as unknown as DocumentTextExtractorService,
+      ai as unknown as AiProvider,
+      { emitEvent: vi.fn(), emitToUser: vi.fn() } as unknown as EventGateway,
+      { warn: vi.fn() } as unknown as PinoLogger,
+    );
+
+    await worker.tick();
+
+    expect(ai.extractEventInformation).toHaveBeenCalledWith(expect.any(String), expect.any(String), [], expect.objectContaining({ filename: 'scanned.pdf', mimeType: 'application/pdf' }));
+    const upsertInput = transaction.documentExtraction.upsert.mock.calls[0]?.[0] as unknown as {
+      create: { extractedText: string; extractionMetadata: Record<string, string> };
+    };
+    expect(upsertInput.create.extractedText).toContain('Riverside Hall');
+    expect(upsertInput.create.extractionMetadata.visionFallback).toBe('true');
+    expect(jobs.complete).toHaveBeenCalledWith('job-a');
+  });
+
   it('indexes a promoted setup document for guest answers without applying unconfirmed event changes', async () => {
     const documentId = '04c974f5-2aa9-4252-809a-e43cd8d746e0';
     const eventId = 'c93d13bb-82e4-4d5a-9c59-ceefb15b6aa0';

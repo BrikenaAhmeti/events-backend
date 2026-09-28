@@ -131,6 +131,25 @@ export class DocumentsService {
     };
   }
 
+  async extraction(actor: AuthenticatedActor, eventId: string, documentId: string) {
+    const event = await this.authorize(actor, eventId, Permission.EVENT_READ);
+    const document = await this.prisma.document.findFirst({
+      where: { id: documentId, eventId, clientId: event.clientId },
+      select: {
+        id: true, originalName: true, processingStatus: true, processingError: true,
+        extraction: { select: { extractedText: true, extractionMetadata: true } },
+      },
+    });
+    if (!document) throw new ApplicationError(404, 'DOCUMENT_NOT_FOUND', 'Document not found.');
+    const text = document.extraction?.extractedText ?? '';
+    return {
+      id: document.id, originalName: document.originalName,
+      status: document.processingStatus, error: document.processingError,
+      text: text.slice(0, 80_000), truncated: text.length > 80_000,
+      metadata: document.extraction?.extractionMetadata ?? {},
+    };
+  }
+
   private async authorize(actor: AuthenticatedActor, eventId: string, permission: Permission) {
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },

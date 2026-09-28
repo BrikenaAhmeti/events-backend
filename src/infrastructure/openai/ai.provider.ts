@@ -31,6 +31,12 @@ export type EventExtractionCandidate = {
     company?: string | null;
     guestGroup?: string | null;
     notes?: string | null;
+    seatNumber?: string | null;
+    hotelRoom?: string | null;
+    accommodation?: string | null;
+    travelInformation?: string | null;
+    dietaryInformation?: string | null;
+    accessibilityInformation?: string | null;
   }>;
 };
 

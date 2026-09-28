@@ -124,7 +124,7 @@ describe('CreateEventDraftHandler', () => {
         findFirst: vi.fn().mockResolvedValue({
           id: 'setup-a',
           draft: { guests: [
-            { fullName: 'Alex Morgan', email: 'Alex@Example.test', notes: 'Seat B12' },
+            { fullName: 'Alex Morgan', email: 'Alex@Example.test', notes: 'Seat B12', seatNumber: 'B12', hotelRoom: '406' },
             { fullName: 'Sam Lee', email: 'sam@example.test' },
           ] },
         }),
@@ -150,7 +150,7 @@ describe('CreateEventDraftHandler', () => {
     expect(createGuests).toHaveBeenCalledWith(expect.objectContaining({
       skipDuplicates: true,
       data: [
-        expect.objectContaining({ fullName: 'Alex Morgan', normalizedEmail: 'alex@example.test', notesEncrypted: 'encrypted:Seat B12' }),
+        expect.objectContaining({ fullName: 'Alex Morgan', normalizedEmail: 'alex@example.test', notesEncrypted: 'encrypted:Seat B12', metadata: { seatNumberEncrypted: 'encrypted:B12', hotelRoomEncrypted: 'encrypted:406' } }),
         expect.objectContaining({ fullName: 'Sam Lee', normalizedEmail: 'sam@example.test' }),
       ],
     }));

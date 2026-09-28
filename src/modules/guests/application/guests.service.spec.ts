@@ -25,6 +25,24 @@ const actor: AuthenticatedActor = {
 };
 
 describe('GuestsService', () => {
+  it('returns saved private guest details to an authorized editor', async () => {
+    const event = { id: 'event-a', clientId: 'client-a', createdByUserId: actor.userId, status: 'READY', startAt: null, endAt: null };
+    const decrypt = vi.fn((value: string | null) => value?.replace('encrypted:', '') ?? null);
+    const service = new GuestsService({
+      event: { findUnique: vi.fn().mockResolvedValue(event) },
+      guest: { findFirst: vi.fn().mockResolvedValue({
+        id: 'guest-a', eventId: event.id, fullName: 'Avery Stone', email: 'avery@example.test',
+        metadata: { seatNumberEncrypted: 'encrypted:B12', hotelRoomEncrypted: 'encrypted:406' }, notesEncrypted: 'encrypted:Enter west door',
+        dietaryEncrypted: null, accessibilityEncrypted: null, accommodationEncrypted: null, travelEncrypted: null,
+      }) },
+    } as unknown as PrismaService, new AuthorizationService(), { decrypt } as unknown as FieldEncryptionService,
+    new EventMutationPolicyService(new AuthorizationService(), new EventLifecycleService()));
+
+    await expect(service.get(actor, event.id, 'guest-a')).resolves.toMatchObject({
+      notes: 'Enter west door', seatNumber: 'B12', hotelRoom: '406',
+    });
+  });
+
   it('allows active event readers to list guests without a separate guest-read grant', async () => {
     const reader: AuthenticatedActor = {
       ...actor,
@@ -73,5 +91,29 @@ describe('GuestsService', () => {
       service.update(actor, 'request-a', 'event-a', 'guest-b', { fullName: 'Updated Guest' }),
     ).rejects.toMatchObject({ code: 'GUEST_NOT_FOUND' });
     expect(findFirst).toHaveBeenCalledWith({ where: { id: 'guest-b', eventId: 'event-a' } });
+  });
+
+  it('deletes only a guest belonging to the event and records the deletion', async () => {
+    const event = { id: 'event-a', clientId: 'client-a', createdByUserId: actor.userId, status: 'READY', startAt: null, endAt: null };
+    const remove = vi.fn().mockResolvedValue({ id: 'guest-a' });
+    const audit = vi.fn().mockResolvedValue({});
+    const transaction = { guest: { delete: remove }, auditLog: { create: audit } };
+    const prisma = {
+      event: { findUnique: vi.fn().mockResolvedValue(event) },
+      guest: { findFirst: vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'guest-a' }) },
+      $transaction: vi.fn((work: (value: typeof transaction) => unknown) => work(transaction)),
+    } as unknown as PrismaService;
+    const service = new GuestsService(prisma, new AuthorizationService(), {} as FieldEncryptionService,
+      new EventMutationPolicyService(new AuthorizationService(), new EventLifecycleService()));
+
+    await expect(service.delete(actor, 'request-a', event.id, 'guest-b'))
+      .rejects.toMatchObject({ code: 'GUEST_NOT_FOUND' });
+    expect(remove).not.toHaveBeenCalled();
+    await service.delete(actor, 'request-a', event.id, 'guest-a');
+    expect(remove).toHaveBeenCalledWith({ where: { id: 'guest-a' } });
+    const auditInput = audit.mock.calls[0]?.[0] as unknown as { data: { action: string; eventId: string; entityId: string } };
+    expect(auditInput.data.action).toBe('GUEST_DELETED');
+    expect(auditInput.data.eventId).toBe(event.id);
+    expect(auditInput.data.entityId).toBe('guest-a');
   });
 });

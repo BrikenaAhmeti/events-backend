@@ -134,7 +134,22 @@ export class CommunicationWorker implements OnModuleInit, OnModuleDestroy {
         startAt: invitation.event.startAt,
         endAt: invitation.event.endAt,
         timezone: invitation.event.timezone,
-        personalDetails: this.encryption.decrypt(invitation.guest.notesEncrypted),
+        personalDetails: [
+          invitation.guest.metadata && typeof invitation.guest.metadata === 'object' &&
+          !Array.isArray(invitation.guest.metadata)
+            ? typeof invitation.guest.metadata.seatNumberEncrypted === 'string'
+              ? `Seat: ${this.encryption.decrypt(invitation.guest.metadata.seatNumberEncrypted)}`
+              : typeof invitation.guest.metadata.seatNumber === 'string'
+                ? `Seat: ${invitation.guest.metadata.seatNumber}` : null : null,
+          invitation.guest.metadata && typeof invitation.guest.metadata === 'object' &&
+          !Array.isArray(invitation.guest.metadata)
+            ? typeof invitation.guest.metadata.hotelRoomEncrypted === 'string'
+              ? `Hotel room: ${this.encryption.decrypt(invitation.guest.metadata.hotelRoomEncrypted)}`
+              : typeof invitation.guest.metadata.hotelRoom === 'string'
+                ? `Hotel room: ${invitation.guest.metadata.hotelRoom}` : null : null,
+          this.encryption.decrypt(invitation.guest.accommodationEncrypted),
+          this.encryption.decrypt(invitation.guest.notesEncrypted),
+        ].filter(Boolean).join(' · '),
         invitationUrl: url,
         qrPng,
       }),

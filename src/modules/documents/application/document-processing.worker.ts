@@ -2,6 +2,7 @@ import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/com
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { PinoLogger } from 'nestjs-pino';
+import { ApplicationError } from '../../../common/errors/application.error';
 import { AiProvider } from '../../../infrastructure/openai/ai.provider';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { JobQueue } from '../../../infrastructure/jobs/job-queue';
@@ -86,8 +87,28 @@ export class DocumentProcessingWorker implements OnModuleInit, OnModuleDestroy {
     try {
       const content = await this.storage.download(document.objectKey);
       const extension = document.originalName.toLowerCase().split('.').at(-1) ?? '';
-      const extracted = await this.extractor.extract(extension, content);
+      let extracted = await this.extractor.extract(extension, content);
+      if (extension === 'pdf' && !extracted.text.trim()) {
+        const candidate = await this.ai.extractEventInformation(
+          'Read the attached PDF as event source data. Extract only supported event, schedule, and guest details.',
+          randomUUID(), [],
+          { filename: document.originalName, mimeType: 'application/pdf', content },
+        );
+        const recovered = {
+          event: candidate.event ?? {}, facts: candidate.facts,
+          schedule: candidate.schedule, guests: candidate.guests ?? [],
+        };
+        if (Object.values(recovered.event).some(Boolean) || recovered.facts.length ||
+          recovered.schedule.length || recovered.guests.length)
+          extracted = {
+            text: JSON.stringify(recovered, null, 2),
+            metadata: { ...extracted.metadata, visionFallback: 'true' },
+          };
+      }
       const chunks = this.extractor.chunks(extracted.text);
+      if (!chunks.length)
+        throw new ApplicationError(422, 'DOCUMENT_NO_READABLE_TEXT',
+          'No readable text was found. Upload a text-based PDF, DOCX, TXT, CSV, or XLSX file.');
       const embeddings = await this.ai.embed(chunks);
       await this.prisma.$transaction(async (transaction) => {
         await transaction.documentExtraction.upsert({
@@ -144,7 +165,7 @@ export class DocumentProcessingWorker implements OnModuleInit, OnModuleDestroy {
         data: {
           conversationId: conversation.id,
           role: 'CONCIERGE',
-          content: `${document.originalName} is ready as reference material for Concierge answers. Review any event details from this document in chat before treating them as confirmed.`,
+          content: `${document.originalName} is ready as reference material. Review its extracted text in Event information, then apply any event, schedule, or guest details you want to save.`,
           status: 'COMPLETE',
           metadata: { documentId },
         },
@@ -164,7 +185,8 @@ export class DocumentProcessingWorker implements OnModuleInit, OnModuleDestroy {
         where: { id: documentId },
         data: {
           processingStatus: 'FAILED',
-          processingError: error instanceof Error ? error.name : 'ProcessingFailed',
+          processingError: error instanceof ApplicationError ? error.message :
+            error instanceof Error ? error.name : 'ProcessingFailed',
         },
       });
       this.gateway.emitEvent(document.eventId, 'document:progress', {

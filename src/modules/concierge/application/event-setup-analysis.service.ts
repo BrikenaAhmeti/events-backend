@@ -385,6 +385,24 @@ export class EventSetupAnalysisService {
       }
     }
     const extractedEvent = extracted.event ?? {};
+    const recentMessages = [...(session.messages ?? [])].reverse();
+    const latestOrganizerPrompt = [...recentMessages].reverse().find((message) => message.role === 'CONCIERGE');
+    const directOrganizerContact = input.text && !file &&
+      (this.isOrganizerContactPrompt(latestOrganizerPrompt?.content) ||
+        /^(?:the )?organizer\b/i.test(input.text.trim()))
+      ? this.parseNameEmailPair(input.text) : null;
+    if (directOrganizerContact) {
+      extractedEvent.organizerName = directOrganizerContact.name;
+      extractedEvent.organizerEmail = directOrganizerContact.email;
+      extracted.reply = `I’ve added ${directOrganizerContact.name} as the organizer.`;
+    }
+    const recoveredOrganizerContact = !directOrganizerContact && !previous.event.organizerEmail &&
+      input.text && /\borganizer\b/i.test(input.text) && extractedEvent.organizerName
+      ? this.findPriorOrganizerContact(recentMessages, extractedEvent.organizerName) : null;
+    if (recoveredOrganizerContact) {
+      extractedEvent.organizerEmail = recoveredOrganizerContact.email;
+      extracted.reply = `I’ve confirmed ${recoveredOrganizerContact.name} and ${recoveredOrganizerContact.email} as the organizer.`;
+    }
     const dateHints = {
       startDate: extractedEvent.startDate ?? previous.dateHints.startDate,
       endDate: extractedEvent.endDate ?? previous.dateHints.endDate,
@@ -429,11 +447,21 @@ export class EventSetupAnalysisService {
     });
     const facts = this.mergeFacts(previous.facts, extractedFacts);
     const schedule = this.mergeSchedule(previous.schedule, extractedSchedule);
-    const parsedGuests = validChatGuests(extracted.guests ?? []);
+    const organizerContact = directOrganizerContact ?? recoveredOrganizerContact;
+    const parsedGuests = validChatGuests((extracted.guests ?? []).filter((guest) =>
+      !organizerContact || (guest.email
+        ? guest.email.toLowerCase() !== organizerContact.email.toLowerCase()
+        : guest.fullName.trim().toLocaleLowerCase() !== organizerContact.name.toLocaleLowerCase()),
+    ));
     const mayManageGuests = this.authorization.can(actor, input.clientId, Permission.GUEST_MANAGE) ||
       this.authorization.can(actor, input.clientId, Permission.EVENT_CREATE);
     const guests = mayManageGuests
-      ? validChatGuests([...previous.guests, ...parsedGuests.guests]).guests
+      ? validChatGuests([
+          ...previous.guests.filter((guest) =>
+            !recoveredOrganizerContact || guest.email.toLowerCase() !== recoveredOrganizerContact.email.toLowerCase(),
+          ),
+          ...parsedGuests.guests,
+        ]).guests
       : [];
     if (guests.length > 500) {
       throw new ApplicationError(
@@ -524,6 +552,35 @@ export class EventSetupAnalysisService {
           nameWasProvided: false, nameSuggestionRejected: false, documentReviewPending: false,
           documentReviewBaseline: null, pendingDocumentNames: [],
         };
+  }
+
+  private parseNameEmailPair(text: string): { name: string; email: string } | null {
+    const match = /^(?:(?:the )?organizer(?: is|:)?\s*)?([^,\n]{2,160}),\s*([^\s,]+?@[^\s,]+?)(?:\.)?$/i.exec(text.trim());
+    if (!match) return null;
+    const name = match[1]?.trim();
+    const email = match[2]?.trim();
+    if (!name || !email || !z.string().min(2).max(160).safeParse(name).success ||
+      !z.email().safeParse(email).success ||
+      /^(?:guest|attendee|participant)\s*:/i.test(name)) return null;
+    return { name, email };
+  }
+
+  private isOrganizerContactPrompt(text: string | undefined): boolean {
+    return Boolean(text && /organizer.{0,100}(?:name and email|email in one message)/i.test(text));
+  }
+
+  private findPriorOrganizerContact(
+    messages: Array<{ role: string; content: string }>,
+    organizerName: string,
+  ): { name: string; email: string } | null {
+    for (let index = messages.length - 1; index > 0; index--) {
+      if (messages[index]?.role !== 'USER' ||
+        !this.isOrganizerContactPrompt(messages[index - 1]?.content)) continue;
+      const contact = this.parseNameEmailPair(messages[index]?.content ?? '');
+      if (contact?.name.toLocaleLowerCase() === organizerName.trim().toLocaleLowerCase())
+        return contact;
+    }
+    return null;
   }
 
   private missingDocumentFields(event: EventExtractionCandidate['event']): string[] {
@@ -727,7 +784,7 @@ export class EventSetupAnalysisService {
       draft.facts.length ? `Additional details: ${draft.facts.map((fact) => `${fact.key}: ${fact.value.slice(0, 200)}`).join('; ')}` : '',
       draft.schedule.length ? `Schedule: ${draft.schedule.map((item) => `${item.title} (${item.startAt})`).join('; ')}` : '',
       draft.guests.length ? `Guests: ${draft.guests.map((guest) =>
-        `${guest.fullName} <${guest.email}>${guest.notes ? ` — ${guest.notes.slice(0, 200)}` : ''}`,
+        `${guest.fullName} <${guest.email}>${guest.seatNumber ? ` · seat ${guest.seatNumber}` : ''}${guest.hotelRoom ? ` · room ${guest.hotelRoom}` : ''}${guest.notes ? ` — ${guest.notes.slice(0, 200)}` : ''}`,
       ).join('; ')}` : '',
       'Please confirm these extracted details, or tell me what to correct. You can also attach another document. I will ask for missing information after you confirm.',
     ];
@@ -803,8 +860,11 @@ export class EventSetupAnalysisService {
       question =
         'Send the destination or city, venue, and venue address in one message, separated by commas. Add “not decided” for anything you do not know yet.';
     } else if (missing.has('organizerName') || missing.has('organizerEmail')) {
-      question =
-        'Send the organizer’s name and email in one message, separated by a comma. For example: Morgan Reed, morgan@example.com.';
+      question = missing.has('organizerName') && missing.has('organizerEmail')
+        ? 'Send the organizer’s name and email in one message, separated by a comma. For example: Morgan Reed, morgan@example.com.'
+        : missing.has('organizerEmail')
+          ? 'What is the organizer’s email address?'
+          : 'What is the organizer’s name?';
     } else {
       const next = missingLabels[completeness.missing[0] ?? ''] ?? 'the next event detail';
       question = `What should I add for ${next}?`;

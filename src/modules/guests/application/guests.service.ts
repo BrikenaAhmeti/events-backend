@@ -35,7 +35,6 @@ export class GuestsService {
         jobTitle: true,
         phone: true,
         guestGroup: true,
-        metadata: true,
         invitations: {
           orderBy: { createdAt: 'desc' }, take: 1,
           select: { id: true, status: true, sentAt: true },
@@ -80,6 +79,36 @@ export class GuestsService {
         );
       throw error;
     }
+  }
+
+  async get(actor: AuthenticatedActor, eventId: string, guestId: string) {
+    await this.authorizeEvent(actor, eventId, Permission.GUEST_MANAGE);
+    const guest = await this.prisma.guest.findFirst({ where: { id: guestId, eventId } });
+    if (!guest) throw new ApplicationError(404, 'GUEST_NOT_FOUND', 'Guest not found.');
+    const metadata = guest.metadata && typeof guest.metadata === 'object' &&
+      !Array.isArray(guest.metadata) ? guest.metadata as Record<string, unknown> : {};
+    return {
+      id: guest.id,
+      fullName: guest.fullName,
+      email: guest.email,
+      firstName: guest.firstName,
+      lastName: guest.lastName,
+      company: guest.company,
+      jobTitle: guest.jobTitle,
+      phone: guest.phone,
+      guestGroup: guest.guestGroup,
+      notes: this.encryption.decrypt(guest.notesEncrypted),
+      dietaryInformation: this.encryption.decrypt(guest.dietaryEncrypted),
+      accessibilityInformation: this.encryption.decrypt(guest.accessibilityEncrypted),
+      accommodation: this.encryption.decrypt(guest.accommodationEncrypted),
+      travelInformation: this.encryption.decrypt(guest.travelEncrypted),
+      seatNumber: typeof metadata.seatNumberEncrypted === 'string'
+        ? this.encryption.decrypt(metadata.seatNumberEncrypted) ?? ''
+        : typeof metadata.seatNumber === 'string' ? metadata.seatNumber : '',
+      hotelRoom: typeof metadata.hotelRoomEncrypted === 'string'
+        ? this.encryption.decrypt(metadata.hotelRoomEncrypted) ?? ''
+        : typeof metadata.hotelRoom === 'string' ? metadata.hotelRoom : '',
+    };
   }
 
   async import(actor: AuthenticatedActor, requestId: string, eventId: string, rows: GuestInput[]) {
@@ -136,7 +165,7 @@ export class GuestsService {
       const guest = await this.prisma.$transaction(async (transaction) => {
         const updated = await transaction.guest.update({
           where: { id: guestId },
-          data: this.toUpdateData(input),
+          data: this.toUpdateData(input, existing.metadata),
         });
         await transaction.auditLog.create({
           data: {
@@ -162,6 +191,21 @@ export class GuestsService {
         );
       throw error;
     }
+  }
+
+  async delete(actor: AuthenticatedActor, requestId: string, eventId: string, guestId: string) {
+    const event = await this.authorizeEvent(actor, eventId, Permission.GUEST_MANAGE);
+    const existing = await this.prisma.guest.findFirst({ where: { id: guestId, eventId }, select: { id: true } });
+    if (!existing) throw new ApplicationError(404, 'GUEST_NOT_FOUND', 'Guest not found.');
+    await this.prisma.$transaction(async (transaction) => {
+      await transaction.guest.delete({ where: { id: guestId } });
+      await transaction.auditLog.create({
+        data: {
+          actorUserId: actor.userId, clientId: event.clientId, eventId,
+          action: 'GUEST_DELETED', entityType: 'Guest', entityId: guestId, requestId,
+        },
+      });
+    });
   }
 
   async assertImportAccess(actor: AuthenticatedActor, eventId: string): Promise<void> {
@@ -196,11 +240,18 @@ export class GuestsService {
       accessibilityEncrypted: this.encryption.encrypt(input.accessibilityInformation),
       accommodationEncrypted: this.encryption.encrypt(input.accommodation),
       travelEncrypted: this.encryption.encrypt(input.travelInformation),
-      metadata: input.metadata ?? {},
+      metadata: {
+        ...Object.fromEntries(Object.entries(input.metadata ?? {}).filter(([key]) =>
+          key !== 'seatNumber' && key !== 'hotelRoom')),
+        seatNumberEncrypted: this.encryption.encrypt(input.seatNumber),
+        hotelRoomEncrypted: this.encryption.encrypt(input.hotelRoom),
+      },
     };
   }
 
-  private toUpdateData(input: UpdateGuestInput): Prisma.GuestUncheckedUpdateInput {
+  private toUpdateData(input: UpdateGuestInput, existingMetadata: Prisma.JsonValue): Prisma.GuestUncheckedUpdateInput {
+    const metadata = existingMetadata && typeof existingMetadata === 'object' &&
+      !Array.isArray(existingMetadata) ? existingMetadata as Record<string, Prisma.JsonValue> : {};
     return {
       fullName: input.fullName,
       firstName: input.firstName,
@@ -228,7 +279,15 @@ export class GuestsService {
         input.travelInformation === undefined
           ? undefined
           : this.encryption.encrypt(input.travelInformation),
-      metadata: input.metadata,
+      metadata: input.metadata || input.seatNumber !== undefined || input.hotelRoom !== undefined
+        ? {
+            ...metadata,
+            ...Object.fromEntries(Object.entries(input.metadata ?? {}).filter(([key]) =>
+              key !== 'seatNumber' && key !== 'hotelRoom')),
+            ...(input.seatNumber !== undefined ? { seatNumberEncrypted: this.encryption.encrypt(input.seatNumber), seatNumber: null } : {}),
+            ...(input.hotelRoom !== undefined ? { hotelRoomEncrypted: this.encryption.encrypt(input.hotelRoom), hotelRoom: null } : {}),
+          }
+        : undefined,
     };
   }
 

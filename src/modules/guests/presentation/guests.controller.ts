@@ -1,7 +1,9 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
   Param,
   Patch,
   Post,
@@ -72,6 +74,22 @@ export class GuestsController {
     @Body() body: unknown,
   ) {
     return this.guests.update(actor, requestId, eventId, guestId, updateGuestSchema.parse(body));
+  }
+
+  @Get(':guestId')
+  get(@CurrentActor() actor: AuthenticatedActor, @Param('eventId') eventId: string, @Param('guestId') guestId: string) {
+    return this.guests.get(actor, eventId, guestId);
+  }
+
+  @Delete(':guestId')
+  @HttpCode(204)
+  remove(
+    @CurrentActor() actor: AuthenticatedActor,
+    @CurrentRequestId() requestId: string,
+    @Param('eventId') eventId: string,
+    @Param('guestId') guestId: string,
+  ) {
+    return this.guests.delete(actor, requestId, eventId, guestId);
   }
 
   @Post('imports/preview')

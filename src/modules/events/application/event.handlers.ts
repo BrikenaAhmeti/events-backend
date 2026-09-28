@@ -152,6 +152,7 @@ export class CreateEventDraftHandler implements ICommandHandler<CreateEventDraft
             endAt: item.endAt ? new Date(item.endAt) : undefined,
             location: item.location,
             category: item.category,
+            visibility: item.visibility,
           })),
         });
       }
@@ -165,6 +166,14 @@ export class CreateEventDraftHandler implements ICommandHandler<CreateEventDraft
             company: guest.company,
             guestGroup: guest.guestGroup,
             notesEncrypted: this.encryption.encrypt(guest.notes),
+            dietaryEncrypted: this.encryption.encrypt(guest.dietaryInformation),
+            accessibilityEncrypted: this.encryption.encrypt(guest.accessibilityInformation),
+            accommodationEncrypted: this.encryption.encrypt(guest.accommodation),
+            travelEncrypted: this.encryption.encrypt(guest.travelInformation),
+            metadata: {
+              seatNumberEncrypted: this.encryption.encrypt(guest.seatNumber),
+              hotelRoomEncrypted: this.encryption.encrypt(guest.hotelRoom),
+            },
           })),
           skipDuplicates: true,
         });
@@ -332,7 +341,9 @@ export class AddScheduleItemHandler implements ICommandHandler<AddScheduleItemCo
       select: { clientId: true, createdByUserId: true, status: true, startAt: true, endAt: true },
     });
     if (!event) throw new ApplicationError(404, 'EVENT_NOT_FOUND', 'Event not found.');
-    this.policy.assertMutable(actor, event, Permission.EVENT_EDIT);
+    this.policy.assertScheduleMutable(actor, event);
+    if (input.endAt && new Date(input.endAt) <= new Date(input.startAt))
+      throw new ApplicationError(400, 'SCHEDULE_TIME_INVALID', 'The schedule end must be after its start.');
     return this.prisma.$transaction(async (transaction) => {
       const item = await transaction.scheduleItem.create({
         data: {
@@ -556,6 +567,7 @@ export class GetEventsHandler implements IQueryHandler<GetEventsQuery> {
       operationalStatus: this.lifecycle.status(event, now),
       capabilities: {
         canEdit: this.policy.canMutate(actor, event, Permission.EVENT_EDIT),
+        canEditSchedule: this.policy.canMutateSchedule(actor, event),
         canManageGuests: this.policy.canMutate(actor, event, Permission.GUEST_MANAGE),
         canImportGuests: this.policy.canMutate(actor, event, Permission.GUEST_IMPORT),
         canSendInvitations: this.policy.canMutate(actor, event, Permission.INVITATION_SEND),
@@ -600,6 +612,7 @@ export class GetEventHandler implements IQueryHandler<GetEventQuery> {
       operationalStatus: this.lifecycle.status(event),
       capabilities: {
         canEdit: this.policy.canMutate(actor, event, Permission.EVENT_EDIT),
+        canEditSchedule: this.policy.canMutateSchedule(actor, event),
         canManageGuests: this.policy.canMutate(actor, event, Permission.GUEST_MANAGE),
         canImportGuests: this.policy.canMutate(actor, event, Permission.GUEST_IMPORT),
         canSendInvitations: this.policy.canMutate(actor, event, Permission.INVITATION_SEND),

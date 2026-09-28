@@ -63,7 +63,17 @@ export const scheduleItemSchema = z.object({
   endAt: z.iso.datetime().optional(),
   location: z.string().trim().max(200).optional(),
   category: z.string().trim().max(80).optional(),
+  visibility: z.enum(['SHARED', 'STAFF']).optional(),
 });
+
+export const updateScheduleItemSchema = scheduleItemSchema.partial().extend({
+  description: z.string().trim().max(5_000).nullable().optional(),
+  endAt: z.iso.datetime().nullable().optional(),
+  location: z.string().trim().max(200).nullable().optional(),
+  category: z.string().trim().max(80).nullable().optional(),
+}).refine(
+  (value) => Object.keys(value).length > 0,
+);
 
 export const createEventSchema = z.object({
   clientId: z.uuid(),

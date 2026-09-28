@@ -57,4 +57,13 @@ export class DocumentsController {
   ) {
     return this.documents.downloadUrl(actor, eventId, documentId);
   }
+
+  @Get(':documentId/extraction')
+  extraction(
+    @CurrentActor() actor: AuthenticatedActor,
+    @Param('eventId') eventId: string,
+    @Param('documentId') documentId: string,
+  ) {
+    return this.documents.extraction(actor, eventId, documentId);
+  }
 }

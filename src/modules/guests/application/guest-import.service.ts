@@ -35,6 +35,12 @@ const headingAliases: Record<string, keyof GuestInput> = {
   accessibilityinformation: 'accessibilityInformation',
   accommodation: 'accommodation',
   hotel: 'accommodation',
+  hotelroom: 'hotelRoom',
+  roomnumber: 'hotelRoom',
+  room: 'hotelRoom',
+  seatnumber: 'seatNumber',
+  seat: 'seatNumber',
+  seatassignment: 'seatNumber',
   travel: 'travelInformation',
   flight: 'travelInformation',
 };

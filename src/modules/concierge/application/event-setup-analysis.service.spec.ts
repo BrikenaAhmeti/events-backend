@@ -23,6 +23,107 @@ const actor: AuthenticatedActor = {
 };
 
 describe('EventSetupAnalysisService', () => {
+  it('treats a name and email as the organizer when answering the organizer prompt', async () => {
+    let draft: Record<string, unknown> = {
+      event: {
+        name: 'Forum', category: 'CONFERENCE', description: 'An annual leadership forum.',
+        destination: 'Athens', timezone: 'Europe/Athens',
+        startAt: '2028-05-18T04:00:00.000Z', endAt: '2028-05-21T20:30:00.000Z',
+      },
+    };
+    const messages = [{ role: 'CONCIERGE', content: 'Send the organizer’s name and email in one message, separated by a comma.' }];
+    const createMessage = vi.fn(({ data }: { data: Record<string, unknown> }) =>
+      Promise.resolve({ id: 'message-a', ...data }));
+    const transaction = {
+      conversation: { update: vi.fn(({ data }: { data: { draft: Record<string, unknown> } }) => {
+        draft = data.draft;
+        return Promise.resolve({ id: sessionId });
+      }) },
+      conversationMessage: { create: createMessage },
+    };
+    const extractEventInformation = vi.fn()
+      .mockResolvedValueOnce({
+        reply: 'I added Mufaro to the guest list.', event: {}, facts: [], schedule: [],
+        guests: [{ fullName: 'Mufaro', email: 'mugambinga@gmail.com' }],
+      })
+      .mockResolvedValueOnce({
+        reply: 'I added Alex to the guest list.', event: {}, facts: [], schedule: [],
+        guests: [{ fullName: 'Alex Morgan', email: 'alex@example.test' }],
+      });
+    const service = new EventSetupAnalysisService({
+      client: { findUnique: vi.fn().mockResolvedValue({ name: 'Northstar Events' }) },
+      conversation: { findFirst: vi.fn(() => Promise.resolve({
+        id: sessionId, draft, setupDocuments: [], messages,
+      })) },
+      conversationMessage: { create: createMessage },
+      $transaction: vi.fn((work: (value: typeof transaction) => unknown) => work(transaction)),
+    } as unknown as PrismaService, new AuthorizationService(), {} as FileValidationService,
+    {} as DocumentTextExtractorService, { extractEventInformation } as unknown as AiProvider,
+    new EventCompletenessService(), {} as FileStorage);
+
+    const result = await service.analyze(actor, {
+      clientId, sessionId, text: 'Mufaro, mugambinga@gmail.com',
+    }, undefined, 'request-organizer');
+
+    expect(result.event).toMatchObject({
+      organizerName: 'Mufaro', organizerEmail: 'mugambinga@gmail.com',
+    });
+    expect(result.guests).toEqual([]);
+    expect(result.completeness.ready).toBe(true);
+    expect(result.message).toContain('I’ve added Mufaro as the organizer.');
+    expect(result.message).not.toContain('guest list');
+
+    const guestResult = await service.analyze(actor, {
+      clientId, sessionId, text: 'Guest: Alex Morgan, alex@example.test',
+    }, undefined, 'request-guest');
+    expect(guestResult.guests).toEqual([{ fullName: 'Alex Morgan', email: 'alex@example.test' }]);
+    expect(guestResult.event.organizerEmail).toBe('mugambinga@gmail.com');
+  });
+
+  it('recovers a previously misclassified organizer email when the creator clarifies the name', async () => {
+    let draft: Record<string, unknown> = {
+      event: { organizerName: 'Mufaro' },
+      guests: [{ fullName: 'Mufaro', email: 'mugambinga@gmail.com' }],
+    };
+    const messages = [
+      { role: 'CONCIERGE', content: 'Please send the organizer’s name and email in one message.' },
+      { role: 'USER', content: 'Mufaro, mugambinga@gmail.com' },
+      { role: 'CONCIERGE', content: 'I added Mufaro to the guest list.' },
+    ].reverse();
+    const createMessage = vi.fn(({ data }: { data: Record<string, unknown> }) =>
+      Promise.resolve({ id: 'message-a', ...data }));
+    const transaction = {
+      conversation: { update: vi.fn(({ data }: { data: { draft: Record<string, unknown> } }) => {
+        draft = data.draft;
+        return Promise.resolve({ id: sessionId });
+      }) },
+      conversationMessage: { create: createMessage },
+    };
+    const service = new EventSetupAnalysisService({
+      client: { findUnique: vi.fn().mockResolvedValue({ name: 'Northstar Events' }) },
+      conversation: { findFirst: vi.fn(() => Promise.resolve({
+        id: sessionId, draft, setupDocuments: [], messages,
+      })) },
+      conversationMessage: { create: createMessage },
+      $transaction: vi.fn((work: (value: typeof transaction) => unknown) => work(transaction)),
+    } as unknown as PrismaService, new AuthorizationService(), {} as FileValidationService,
+    {} as DocumentTextExtractorService, {
+      extractEventInformation: vi.fn().mockResolvedValue({
+        reply: 'Organizer confirmed as Mufaro.', event: { organizerName: 'Mufaro' },
+        facts: [], schedule: [], guests: [{ fullName: 'Mufaro', email: null }],
+      }),
+    } as unknown as AiProvider, new EventCompletenessService(), {} as FileStorage);
+
+    const result = await service.analyze(actor, {
+      clientId, sessionId, text: 'The organizer is Mufaro, let’s go to the next step',
+    }, undefined, 'request-clarification');
+
+    expect(result.event.organizerEmail).toBe('mugambinga@gmail.com');
+    expect(result.guests).toEqual([]);
+    expect(result.message).not.toContain('I still need email addresses');
+    expect(result.message).not.toContain('What is the organizer’s email address?');
+  });
+
   it('asks for a new date when chat extracts an event start in the past', async () => {
     const startAt = new Date(Date.now() - 3_600_000).toISOString();
     const endAt = new Date(Date.now() + 3_600_000).toISOString();
