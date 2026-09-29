@@ -101,7 +101,7 @@ describe('OpenAiProvider streaming', () => {
       ...(input.recentMessages ?? []), { role: 'user', content: input.question },
     ]);
     expect(request.input[0]?.content).toContain(
-      'General guidance — not confirmed by the event creator:',
+      'General guidance (not confirmed by the event creator):',
     );
   });
 });
