@@ -579,7 +579,7 @@ export class ConciergeService {
       `Current event-local time: ${localNow}`,
       ...schedule.map(
         (item) =>
-          `Schedule: ${item.title} | ${item.startAt.toISOString()} | ${item.endAt?.toISOString() ?? ''} | ${item.location ?? ''}`,
+          `Schedule: ${item.title} | ${item.startAt.toISOString()} | ${item.endAt?.toISOString() ?? ''} | ${item.location ?? ''} | ${item.description ?? ''} | ${item.category ?? ''}`,
       ),
       ...facts.map((fact) => `${fact.key}: ${fact.value}`),
       ...contacts.map(

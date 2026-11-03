@@ -37,10 +37,12 @@ export class GuestSessionGuard implements CanActivate {
       guestId: session.guestId,
       eventId: session.eventId,
     };
-    await this.prisma.guestSession.update({
-      where: { id: session.id },
-      data: { lastUsedAt: new Date() },
-    });
+    // The update check is frequent; avoid writing the session on every poll.
+    if (!session.lastUsedAt || session.lastUsedAt.getTime() <= Date.now() - 60_000)
+      await this.prisma.guestSession.update({
+        where: { id: session.id },
+        data: { lastUsedAt: new Date() },
+      });
     return true;
   }
 }

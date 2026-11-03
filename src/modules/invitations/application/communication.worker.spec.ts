@@ -6,6 +6,7 @@ import { TokenService } from '../../../common/security/token.service';
 import type { PrismaService } from '../../../infrastructure/database/prisma.service';
 import type { EmailMessage } from '../../../infrastructure/email/email.provider';
 import type { JobQueue } from '../../../infrastructure/jobs/job-queue';
+import type { BackgroundJob } from '@prisma/client';
 import type { EventGateway } from '../../../infrastructure/websocket/event.gateway';
 import type { SupabaseAuthProvider } from '../../auth/infrastructure/supabase-auth.provider';
 import { CommunicationWorker } from './communication.worker';
@@ -58,5 +59,92 @@ describe('CommunicationWorker guest invitations', () => {
     expect(message?.text).toContain(url);
     expect(Buffer.isBuffer(message?.attachments?.find(({ contentId }) => contentId === 'feliam-guest-qr')?.content)).toBe(true);
     expect(update.mock.calls.at(-1)?.[0].data).toMatchObject({ status: 'SENT', tokenEncrypted: null });
+  });
+});
+
+describe('CommunicationWorker event updates', () => {
+  function setup(status = 'PUBLISHED', recipientPresent = true) {
+    const job = {
+      id: 'update-job-a', type: 'EVENT_UPDATE_EMAIL', eventId: 'event-a', attempts: 1, maxAttempts: 5,
+      payload: { eventId: 'event-a', guestId: 'guest-a', eventName: 'Leadership Forum',
+        changes: [{ label: 'Venue', before: 'Old hall', after: 'New hall' }] },
+    } as unknown as BackgroundJob;
+    const findFirst = vi.fn().mockResolvedValue(recipientPresent ? {
+      fullName: 'Avery Stone', email: 'avery@example.test',
+      event: {
+        status, slug: 'leadership-forum', client: { name: 'Northstar Events' },
+        createdBy: { firstName: 'Confidential', lastName: 'Editor', email: 'editor@internal.test' },
+      },
+    } : null);
+    const send = vi.fn<(message: EmailMessage) => Promise<{ id: string }>>().mockResolvedValue({ id: 'mail-a' });
+    const claim = vi.fn().mockImplementation((type: string) => Promise.resolve(type === 'EVENT_UPDATE_EMAIL' ? job : null));
+    const complete = vi.fn();
+    const fail = vi.fn();
+    const updateInvitation = vi.fn();
+    const worker = new CommunicationWorker(
+      { guest: { findFirst }, invitation: { updateMany: updateInvitation } } as unknown as PrismaService,
+      { claim, complete, fail } as unknown as JobQueue,
+      new TokenService(), {} as FieldEncryptionService, { send }, {} as SupabaseAuthProvider,
+      { get: (key: string) => ({ PUBLIC_APP_URL: 'https://events.example.test', PRODUCT_NAME: 'Feliam',
+        EMAIL_WEBSITE_URL: 'https://feliam.com', EMAIL_REPLY_TO: 'info@feliam.com' })[key] } as unknown as ConfigService<Environment, true>,
+      { emitEvent: vi.fn() } as unknown as EventGateway,
+      { warn: vi.fn() } as unknown as PinoLogger, new QrCodeService(),
+    );
+    return { worker, send, findFirst, complete, fail, updateInvitation, job };
+  }
+
+  it('emails the guest privately with a stable retry key and the saved change summary', async () => {
+    const { worker, send, findFirst, complete, fail } = setup();
+    await worker.tick();
+    expect(fail).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledWith('update-job-a');
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'avery@example.test', subject: 'Northstar Events: an update to Leadership Forum',
+      idempotencyKey: 'event-update-update-job-a',
+      text: expect.stringContaining('Previously:\nOld hall\n\nUpdated:\nNew hall') as string,
+      html: expect.stringContaining('https://events.example.test/e/leadership-forum') as string,
+    }));
+    const message = send.mock.calls[0][0];
+    for (const content of [message.subject, message.html, message.text]) {
+      expect(content).not.toContain('Confidential');
+      expect(content).not.toContain('Editor');
+      expect(content).not.toContain('editor@internal.test');
+    }
+    expect(message.text).toContain('The event creator has updated the details for Leadership Forum.');
+    expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      id: 'guest-a', eventId: 'event-a', invitations: { some: {
+        type: 'PERSONALIZED', status: { in: ['SENT', 'ACCEPTED'] }, sentAt: { not: null }, revokedAt: null,
+      } },
+    } }));
+    // A repeated worker execution uses the same provider idempotency key.
+    await worker.tick();
+    expect(send.mock.calls[1][0].idempotencyKey).toBe(send.mock.calls[0][0].idempotencyKey);
+  });
+
+  it.each(['CANCELLED', 'ARCHIVED', 'READY'])('skips a queued update when the event is now %s', async (status) => {
+    const { worker, send, complete } = setup(status);
+    await worker.tick();
+    expect(send).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledWith('update-job-a');
+  });
+
+  it('skips guests who were removed or whose invitation was revoked before sending', async () => {
+    const { worker, send, complete } = setup('PUBLISHED', false);
+    await worker.tick();
+    expect(send).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalled();
+  });
+
+  it('retries email failures without changing invitation delivery status', async () => {
+    const { worker, send, complete, fail, job, updateInvitation } = setup();
+    const error = new Error('Email unavailable');
+    send.mockRejectedValueOnce(error);
+    await worker.tick();
+    expect(fail).toHaveBeenCalledWith(job, error);
+    expect(complete).not.toHaveBeenCalled();
+    expect(updateInvitation).not.toHaveBeenCalled();
+    await worker.tick();
+    expect(complete).toHaveBeenCalledWith(job.id);
+    expect(send.mock.calls[0][0].idempotencyKey).toBe(send.mock.calls[1][0].idempotencyKey);
   });
 });

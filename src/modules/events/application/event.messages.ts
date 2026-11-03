@@ -1,4 +1,5 @@
 import type { AuthenticatedActor } from '../../../common/types/request.types';
+import type { Prisma } from '@prisma/client';
 import type {
   CreateEventInput,
   EventListQueryInput,
@@ -20,6 +21,8 @@ export class UpdateEventDetailsCommand {
     readonly requestId: string,
     readonly eventId: string,
     readonly input: UpdateEventInput,
+    // Compose Concierge changes in one transaction and send one combined notification.
+    readonly context?: { transaction: Prisma.TransactionClient; deferGuestNotifications: true },
   ) {}
 }
 

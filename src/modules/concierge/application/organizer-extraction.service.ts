@@ -6,6 +6,8 @@ import { ApplicationError } from '../../../common/errors/application.error';
 import { FieldEncryptionService } from '../../../common/security/field-encryption.service';
 import { AiProvider } from '../../../infrastructure/openai/ai.provider';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
+import { OutboxService } from '../../../infrastructure/jobs/outbox.service';
+import { eventDetailChanges, eventFactChanges, queueGuestEventUpdates, scheduleChanges as guestScheduleChanges, type GuestEventChange } from '../../events/application/guest-event-updates';
 import { scheduleItemSchema, updateEventSchema } from '../../events/application/event.contracts';
 import { UpdateEventDetailsCommand } from '../../events/application/event.messages';
 import { EventCompletenessService } from '../../events/domain/event-completeness.service';
@@ -22,6 +24,7 @@ export class OrganizerExtractionService {
     private readonly policy: EventMutationPolicyService,
     private readonly completeness: EventCompletenessService,
     private readonly encryption: FieldEncryptionService,
+    private readonly outbox: OutboxService,
   ) {}
 
   async extractAndApply(
@@ -100,12 +103,7 @@ export class OrganizerExtractionService {
       const parsedGuests = validChatGuests(candidate.guests ?? []);
       if (Object.keys(parsed.data).length || candidate.facts.length || parsedGuests.guests.length)
         this.policy.assertMutable(actor, existing, Permission.EVENT_EDIT);
-      const updated =
-        Object.keys(parsed.data).length > 0
-          ? await this.commands.execute<UpdateEventDetailsCommand, Record<string, unknown>>(
-              new UpdateEventDetailsCommand(actor, requestId, eventId, parsed.data),
-            )
-          : null;
+      let updated: Record<string, unknown> | null = null;
       const validSchedule = candidate.schedule.flatMap((item) => {
         const result = scheduleItemSchema.safeParse(item);
         return result.success ? [result.data] : [];
@@ -116,6 +114,19 @@ export class OrganizerExtractionService {
       let scheduleChanges = 0;
       const scheduleNeedsReview: string[] = [];
       const addedGuests = await this.prisma.$transaction(async (transaction) => {
+        const changes: GuestEventChange[] = [];
+        let notificationEvent = existing;
+        if (Object.keys(parsed.data).length > 0) {
+          updated = await this.commands.execute<UpdateEventDetailsCommand, Record<string, unknown>>(
+            new UpdateEventDetailsCommand(actor, requestId, eventId, parsed.data, {
+              transaction, deferGuestNotifications: true,
+            }),
+          );
+          notificationEvent = await transaction.event.findUniqueOrThrow({ where: { id: eventId } });
+          changes.push(...eventDetailChanges(existing, notificationEvent));
+        }
+        const previousFacts = existing.status === 'PUBLISHED' && candidate.facts.length
+          ? await transaction.eventFact.findMany({ where: { eventId } }) : [];
         for (const fact of candidate.facts) {
           await transaction.eventFact.upsert({
             where: { eventId_key: { eventId, key: fact.key } },
@@ -138,9 +149,11 @@ export class OrganizerExtractionService {
             },
           });
         }
+        if (existing.status === 'PUBLISHED' && candidate.facts.length)
+          changes.push(...eventFactChanges(previousFacts,
+            await transaction.eventFact.findMany({ where: { eventId } })));
         const schedule = await transaction.scheduleItem.findMany({
           where: { eventId },
-          select: { id: true, title: true, startAt: true, endAt: true },
         });
         for (const item of validSchedule) {
           const startAt = new Date(item.startAt);
@@ -157,7 +170,7 @@ export class OrganizerExtractionService {
             const current = matches[0];
             if (!current) continue;
             const duration = current.endAt ? current.endAt.getTime() - current.startAt.getTime() : null;
-            await transaction.scheduleItem.update({
+            const changed = await transaction.scheduleItem.update({
               where: { id: current.id },
               data: {
                 startAt,
@@ -166,19 +179,28 @@ export class OrganizerExtractionService {
                 location: item.location,
               },
             });
+            changes.push(...guestScheduleChanges(current, changed, existing.timezone, notificationEvent.timezone));
             scheduleChanges++;
           } else {
-            await transaction.scheduleItem.create({
+            const created = await transaction.scheduleItem.create({
               data: {
                 eventId,
                 title: item.title,
                 startAt,
                 endAt: item.endAt ? new Date(item.endAt) : undefined,
                 location: item.location,
+                description: item.description,
+                category: item.category,
+                visibility: item.visibility,
               },
             });
+            changes.push(...guestScheduleChanges(null, created, notificationEvent.timezone));
             scheduleChanges++;
           }
+        }
+        if (changes.length) {
+          const currentEvent = await transaction.event.findUniqueOrThrow({ where: { id: eventId } });
+          await queueGuestEventUpdates(transaction, currentEvent, changes, this.outbox, requestId);
         }
         if (!parsedGuests.guests.length) return 0;
         const result = await transaction.guest.createMany({
@@ -214,7 +236,7 @@ export class OrganizerExtractionService {
           },
         });
         return result.count;
-      });
+      }, { timeout: 30_000 });
       const finalEvent = await this.prisma.event.findUniqueOrThrow({ where: { id: eventId } });
       const eventCompleteness = this.completeness.evaluate(finalEvent);
       const eventSummary = updated ? `Updated event details: ${Object.keys(parsed.data).join(', ')}. ` : '';

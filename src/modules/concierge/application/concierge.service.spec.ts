@@ -8,6 +8,50 @@ import { ConciergeService, type ConciergeStreamEvent } from './concierge.service
 import { requestedLanguage } from './guest-chat-language';
 
 describe('ConciergeService streaming', () => {
+  it('reloads changed event facts and schedule descriptions for the next question in an existing guest chat', async () => {
+    const actor: GuestActor = { eventId: 'event-a', guestId: 'guest-a', sessionId: 'session-a' };
+    const event = {
+      id: actor.eventId, clientId: 'client-a', name: 'Forum', timezone: 'Europe/Lisbon',
+      description: null, destination: null, venue: 'Old Hall', venueAddress: null, venueDetails: null,
+      restroomInformation: null, accessibilityInformation: null, parkingInformation: null,
+      wifiInformation: null, organizerName: null, organizerEmail: null, startAt: null, endAt: null,
+      facts: [{ key: 'dress_code', value: 'Formal' }], contacts: [], locations: [],
+      schedule: [{ title: 'Dinner', description: 'Use the west entrance', category: 'Reception', location: 'Old Hall',
+        startAt: new Date('2027-10-12T18:00:00Z'), endAt: null }],
+    };
+    const load = vi.fn().mockImplementation(() => Promise.resolve(structuredClone(event)));
+    const answer = vi.fn().mockResolvedValue({ answer: 'Here are your current event details.' });
+    const service = new ConciergeService({
+      event: { findUnique: load },
+      guest: { findFirst: vi.fn().mockResolvedValue({ id: actor.guestId }), findMany: vi.fn().mockResolvedValue([]) },
+      conversation: { findFirst: vi.fn().mockResolvedValue({ id: 'existing-chat', draft: { language: 'en' },
+        messages: [{ role: 'CONCIERGE', content: 'Dinner is in Old Hall. Dress code: Formal.' }] }) },
+      conversationMessage: { create: vi.fn(({ data }: { data: Record<string, unknown> }) =>
+        Promise.resolve({ ...data, id: data.id ?? 'message-a', createdAt: new Date() })) },
+    } as unknown as PrismaService,
+    { answer, embed: vi.fn().mockResolvedValue([]) } as unknown as AiProvider,
+    {} as EventKnowledgeRepository, new AuthorizationService(), {} as FieldEncryptionService);
+
+    await service.askGuest(actor, 'Where is dinner?', 'request-before');
+    event.venue = 'Grand Pavilion';
+    event.facts[0].value = 'Business casual';
+    event.schedule[0].location = 'Grand Pavilion terrace';
+    event.schedule[0].description = 'Use the east entrance';
+    await service.askGuest(actor, 'Where is dinner now?', 'request-after');
+
+    expect(load).toHaveBeenCalledTimes(2);
+    const latest = answer.mock.calls[1][0] as { structuredContext: string; recentMessages: Array<{ content: string }> };
+    expect(latest.structuredContext).toContain('Venue: Grand Pavilion');
+    expect(latest.structuredContext).toContain('dress_code: Business casual');
+    expect(latest.structuredContext).toContain('Grand Pavilion terrace');
+    expect(latest.structuredContext).toContain('Use the east entrance');
+    expect(latest.structuredContext).not.toContain('Old Hall');
+    expect(latest.recentMessages[0].content).toContain('Old Hall');
+    expect(load).toHaveBeenLastCalledWith(expect.objectContaining({
+      include: expect.objectContaining({ schedule: { where: { visibility: 'SHARED' }, orderBy: { startAt: 'asc' }, take: 100 } }) as unknown,
+    }));
+  });
+
   it('starts a guest chat with an AI opening in the chosen language and saves it before showing the chat', async () => {
     const actor: GuestActor = { eventId: 'event-a', guestId: 'guest-a', sessionId: 'session-a' };
     const opening = { id: 'opening-a', role: 'CONCIERGE', content: 'Si mund t’ju ndihmoj me këtë event?', status: 'COMPLETE', createdAt: new Date() };

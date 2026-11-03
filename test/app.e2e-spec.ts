@@ -41,6 +41,12 @@ describe('HTTP application boundary', () => {
     expect(response.headers['x-request-id']).toBeTypeOf('string');
   });
 
+  it('requires guest access before serving event notifications', async () => {
+    const response = await request(app.getHttpServer() as Server)
+      .get('/api/v1/guest/events/event-a/updates').expect(401);
+    expect(JSON.parse(response.text) as unknown).toMatchObject({ code: 'GUEST_SESSION_REQUIRED' });
+  });
+
   it('rejects state changes without a valid CSRF token', async () => {
     const server = app.getHttpServer() as Server;
     const response = await request(server)

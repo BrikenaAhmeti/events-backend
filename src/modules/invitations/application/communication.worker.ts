@@ -14,6 +14,15 @@ import { EventGateway } from '../../../infrastructure/websocket/event.gateway';
 import { SupabaseAuthProvider } from '../../auth/infrastructure/supabase-auth.provider';
 import { QrCodeService } from './qr-code.service';
 import { buildGuestInvitationEmail } from './guest-invitation-email';
+import { buildGuestEventUpdateEmail } from './guest-event-update-email';
+import type { GuestEventChange } from '../../events/application/guest-event-updates';
+
+type EventUpdateEmailJob = {
+  eventId?: string;
+  guestId?: string;
+  eventName?: string;
+  changes?: GuestEventChange[];
+};
 
 @Injectable()
 export class CommunicationWorker implements OnModuleInit, OnModuleDestroy {
@@ -49,11 +58,14 @@ export class CommunicationWorker implements OnModuleInit, OnModuleDestroy {
     this.running = true;
     try {
       const invitation = await this.jobs.claim('INVITATION_SEND', this.workerId);
-      const job = invitation ?? (await this.jobs.claim('STAFF_INVITATION_EMAIL', this.workerId));
+      const job = invitation ?? (await this.jobs.claim('EVENT_UPDATE_EMAIL', this.workerId))
+        ?? (await this.jobs.claim('STAFF_INVITATION_EMAIL', this.workerId));
       if (!job) return false;
       try {
         if (job.type === 'INVITATION_SEND')
           await this.sendGuestInvitation(job.payload as { invitationId?: string });
+        else if (job.type === 'EVENT_UPDATE_EMAIL')
+          await this.sendEventUpdate(job.id, job.payload as EventUpdateEmailJob);
         else
           await this.sendStaffInvitation(
             job.payload as { membershipId?: string; clientId?: string; email?: string },
@@ -90,6 +102,31 @@ export class CommunicationWorker implements OnModuleInit, OnModuleDestroy {
     } finally {
       this.running = false;
     }
+  }
+
+  private async sendEventUpdate(jobId: string, payload: EventUpdateEmailJob): Promise<void> {
+    if (!payload.eventId || !payload.guestId || !payload.eventName || !payload.changes?.length)
+      throw new Error('InvalidEventUpdateJob');
+    const guest = await this.prisma.guest.findFirst({
+      where: {
+        id: payload.guestId, eventId: payload.eventId,
+        invitations: { some: {
+          type: 'PERSONALIZED', status: { in: ['SENT', 'ACCEPTED'] },
+          sentAt: { not: null }, revokedAt: null,
+        } },
+      },
+      include: { event: { include: { client: { select: { name: true } } } } },
+    });
+    if (!guest || guest.event.status !== 'PUBLISHED') return;
+    await this.email.send({
+      to: guest.email,
+      ...buildGuestEventUpdateEmail({
+        brand: emailBrand(this.config), companyName: guest.event.client.name,
+        guestName: guest.fullName, eventName: payload.eventName, changes: payload.changes,
+        eventUrl: `${this.config.get('PUBLIC_APP_URL', { infer: true })}/e/${guest.event.slug}`,
+      }),
+      idempotencyKey: `event-update-${jobId}`,
+    });
   }
 
   private async sendGuestInvitation(payload: { invitationId?: string }): Promise<void> {

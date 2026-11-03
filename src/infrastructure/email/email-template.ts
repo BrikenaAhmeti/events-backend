@@ -67,7 +67,7 @@ export function buildEmail(input: EmailTemplateInput): EmailContent {
   const { brand } = input;
   const subject = emailSubject(input.subject);
   const details = input.details?.length
-    ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:26px 0;background:#F4F6F4;border:1px solid #E1E7E3;border-radius:12px;">${input.details.map(({ label, value }, index) => `<tr><td style="padding:16px 22px;${index ? 'border-top:1px solid #E1E7E3;' : ''}"><div style="color:#61716C;font-size:11px;line-height:18px;letter-spacing:1.2px;text-transform:uppercase;">${e(label)}</div><div style="margin-top:4px;font-size:15px;line-height:23px;color:#16292B;overflow-wrap:anywhere;">${e(value)}</div></td></tr>`).join('')}</table>`
+    ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:26px 0;background:#F4F6F4;border:1px solid #E1E7E3;border-radius:12px;">${input.details.map(({ label, value }, index) => `<tr><td style="padding:16px 22px;${index ? 'border-top:1px solid #E1E7E3;' : ''}"><div style="color:#61716C;font-size:11px;line-height:18px;letter-spacing:1.2px;text-transform:uppercase;">${e(label)}</div><div style="margin-top:4px;font-size:15px;line-height:23px;color:#16292B;white-space:pre-line;overflow-wrap:anywhere;">${e(value)}</div></td></tr>`).join('')}</table>`
     : '';
   const html = `<!doctype html>
 <html lang="en" xmlns:o="urn:schemas-microsoft-com:office:office">

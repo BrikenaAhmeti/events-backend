@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { Public } from '../../../common/decorators/public.decorator';
@@ -48,7 +48,15 @@ export class GuestAccessController {
 
   @UseGuards(GuestSessionGuard)
   @Get('guest/events/:eventId')
+  @Header('Cache-Control', 'private, no-store')
   guestEvent(@Param('eventId') eventId: string, @Req() request: RequestContext) {
     return this.access.guestEvent(eventId, request.guestActor?.guestId ?? '');
+  }
+
+  @UseGuards(GuestSessionGuard)
+  @Get('guest/events/:eventId/updates')
+  @Header('Cache-Control', 'private, no-store')
+  guestEventUpdates(@Param('eventId') eventId: string, @Req() request: RequestContext) {
+    return this.access.guestEventUpdates(eventId, request.guestActor?.guestId ?? '');
   }
 }

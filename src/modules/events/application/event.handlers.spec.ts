@@ -419,6 +419,69 @@ describe('PublishEventHandler', () => {
 });
 
 describe('UpdateEventDetailsHandler', () => {
+  it.each(['CLIENT_ADMIN', 'CLIENT_STAFF'] as const)('queues a real change for every invited guest when saved by the %s creator', async (role) => {
+    const existing = { ...readyEvent, status: 'PUBLISHED', createdByUserId: actor.userId };
+    const finalized = { ...existing, venue: 'Grand Pavilion' };
+    const transaction = {
+      event: { update: vi.fn().mockResolvedValue(finalized) },
+      guest: { findMany: vi.fn().mockResolvedValue([{ id: 'guest-a' }, { id: 'guest-b' }]) },
+      auditLog: { create: vi.fn() },
+    };
+    const createMany = vi.fn();
+    const handler = new UpdateEventDetailsHandler({
+      event: { findUnique: vi.fn().mockResolvedValue(existing) },
+      $transaction: vi.fn((work: (value: typeof transaction) => unknown) => work(transaction)),
+    } as unknown as PrismaService, new EventCompletenessService(),
+    new EventMutationPolicyService(new AuthorizationService(), new EventLifecycleService()),
+    { createMany } as unknown as OutboxService);
+    const creator: AuthenticatedActor = { ...actor, memberships: [{ ...actor.memberships[0], role }] };
+
+    await expect(handler.execute(new UpdateEventDetailsCommand(creator, 'request-edit', existing.id, { venue: finalized.venue })))
+      .resolves.toMatchObject({ venue: finalized.venue, guestUpdateEmailsQueued: 2 });
+    expect(createMany).toHaveBeenCalledWith(transaction, [
+      expect.objectContaining({ payload: { eventId: existing.id, guestId: 'guest-a', eventName: existing.name,
+        changes: [{ label: 'Venue', before: 'Riverside Hall', after: 'Grand Pavilion' }] } }),
+      expect.objectContaining({ payload: expect.objectContaining({ guestId: 'guest-b' }) as unknown }),
+    ]);
+    expect(transaction.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ metadata: expect.objectContaining({ guestUpdateEmailsQueued: 2 }) as unknown }) as unknown,
+    }));
+  });
+
+  it('does not queue a notification for an unchanged published event', async () => {
+    const existing = { ...readyEvent, status: 'PUBLISHED', createdByUserId: actor.userId };
+    const transaction = {
+      event: { update: vi.fn().mockResolvedValue({ ...existing, startAt: new Date(existing.startAt) }) },
+      eventFact: { findMany: vi.fn().mockResolvedValue([{ key: 'dress_code', value: 'Formal' }]), deleteMany: vi.fn(), upsert: vi.fn() },
+      auditLog: { create: vi.fn() }, guest: { findMany: vi.fn() },
+    };
+    const createMany = vi.fn();
+    const handler = new UpdateEventDetailsHandler({
+      event: { findUnique: vi.fn().mockResolvedValue(existing) },
+      $transaction: vi.fn((work: (value: typeof transaction) => unknown) => work(transaction)),
+    } as unknown as PrismaService, new EventCompletenessService(),
+    new EventMutationPolicyService(new AuthorizationService(), new EventLifecycleService()), { createMany } as unknown as OutboxService);
+
+    await expect(handler.execute(new UpdateEventDetailsCommand(actor, 'request-same', existing.id, {
+      venue: existing.venue, startAt: existing.startAt.toISOString(), facts: [{ key: 'dress_code', value: 'Formal', confidence: 1 }],
+    }))).resolves.toMatchObject({ guestUpdateEmailsQueued: 0 });
+    expect(createMany).not.toHaveBeenCalled();
+    expect(transaction.guest.findMany).not.toHaveBeenCalled();
+  });
+
+  it('does not let staff edit another creator’s event or queue its emails', async () => {
+    const transaction = vi.fn();
+    const handler = new UpdateEventDetailsHandler({
+      event: { findUnique: vi.fn().mockResolvedValue({ ...readyEvent, status: 'PUBLISHED', createdByUserId: 'someone-else' }) },
+      $transaction: transaction,
+    } as unknown as PrismaService, new EventCompletenessService(),
+    new EventMutationPolicyService(new AuthorizationService(), new EventLifecycleService()), {} as OutboxService);
+    const staff: AuthenticatedActor = { ...actor, memberships: [{ ...actor.memberships[0], role: 'CLIENT_STAFF', permissions: [Permission.EVENT_EDIT] }] };
+    await expect(handler.execute(new UpdateEventDetailsCommand(staff, 'request-denied', readyEvent.id, { venue: 'Other hall' })))
+      .rejects.toMatchObject({ code: 'EVENT_OWNERSHIP_REQUIRED' });
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
   it('persists flexible titled event details without fixed information fields', async () => {
     const updateEvent = vi
       .fn<(input: { data: Record<string, unknown> }) => Promise<typeof readyEvent>>()
@@ -434,6 +497,7 @@ describe('UpdateEventDetailsHandler', () => {
     const databaseTransaction = {
       event: { update: updateEvent },
       eventFact: {
+        findMany: vi.fn().mockResolvedValue([]),
         deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
         upsert: upsertFact,
       },
@@ -453,6 +517,7 @@ describe('UpdateEventDetailsHandler', () => {
       prisma,
       new EventCompletenessService(),
       new EventMutationPolicyService(authorization, lifecycle),
+      { createMany: vi.fn() } as unknown as OutboxService,
     );
 
     await handler.execute(
@@ -503,6 +568,7 @@ describe('AddScheduleItemHandler', () => {
     const handler = new AddScheduleItemHandler(
       prisma,
       new EventMutationPolicyService(authorization, new EventLifecycleService()),
+      { createMany: vi.fn() } as unknown as OutboxService,
     );
 
     await expect(
@@ -512,7 +578,7 @@ describe('AddScheduleItemHandler', () => {
           startAt: '2027-10-12T09:00:00.000Z',
         }),
       ),
-    ).resolves.toEqual(item);
+    ).resolves.toEqual({ ...item, guestUpdateEmailsQueued: 0 });
     expect(databaseTransaction.scheduleItem.create).toHaveBeenCalledOnce();
     const auditInput = databaseTransaction.auditLog.create.mock.calls[0]?.[0] as unknown as {
       data: { action: string; actorUserId: string; entityId: string };

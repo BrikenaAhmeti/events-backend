@@ -8,6 +8,7 @@ import {
   buildStaffInvitationEmail,
 } from '../src/infrastructure/email/account-emails';
 import { buildGuestInvitationEmail } from '../src/modules/invitations/application/guest-invitation-email';
+import { buildGuestEventUpdateEmail } from '../src/modules/invitations/application/guest-event-update-email';
 import { escapeHtml } from '../src/infrastructure/email/email-template';
 
 async function main() {
@@ -21,6 +22,15 @@ async function main() {
   // Demonstration links only: never generate real authentication tokens or send mail.
   const invitationUrl = 'https://app.feliam.com/i/preview-only';
   const emails = {
+    'event-update': buildGuestEventUpdateEmail({
+      brand, companyName: 'Northstar Events', guestName: 'Avery',
+      eventName: 'The Leadership Gathering', eventUrl: 'https://app.feliam.com/e/leadership-gathering',
+      changes: [
+        { label: 'Venue', before: 'Riverside Hall', after: 'The Grand Pavilion, Lisbon' },
+        { label: 'Start date and time', before: 'Tuesday, 12 October 2027 at 09:00 (Europe/Lisbon)', after: 'Tuesday, 12 October 2027 at 10:00 (Europe/Lisbon)' },
+        { label: 'Parking', before: null, after: 'Complimentary parking is available at the east entrance.' },
+      ],
+    }),
     'staff-invitation': buildStaffInvitationEmail({
       brand,
       firstName: 'Avery',

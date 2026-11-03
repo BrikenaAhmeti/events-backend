@@ -6,6 +6,20 @@ import { GuestAccessWindowService } from '../application/guest-access-window.ser
 import { GuestSessionGuard } from './guest-session.guard';
 
 describe('GuestSessionGuard', () => {
+  it('checks authorization on every poll without rewriting recently used sessions', async () => {
+    const update = vi.fn();
+    const guard = new GuestSessionGuard({ guestSession: {
+      findFirst: vi.fn().mockResolvedValue({
+        id: 'session-a', eventId: 'event-a', guestId: 'guest-a', revokedAt: null,
+        lastUsedAt: new Date(), expiresAt: new Date(Date.now() + 8 * 3_600_000),
+        event: { status: 'PUBLISHED', startAt: new Date(Date.now() + 3_600_000), endAt: new Date(Date.now() + 7_200_000) },
+      }), update,
+    } } as unknown as PrismaService, new TokenService(), new GuestAccessWindowService());
+    const request = { cookies: { [GUEST_SESSION_COOKIE]: 'opaque-session' }, params: { eventId: 'event-a' } };
+    await expect(guard.canActivate({ switchToHttp: () => ({ getRequest: () => request }) } as ExecutionContext)).resolves.toBe(true);
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('allows the invited guest to chat before the event begins', async () => {
     const now = new Date();
     const update = vi.fn();

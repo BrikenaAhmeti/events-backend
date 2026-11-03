@@ -18,6 +18,7 @@ import { queueGuestInvitations } from '../../invitations/application/queue-guest
 import { EventCompletenessService } from '../domain/event-completeness.service';
 import { EventLifecycleService } from '../domain/event-lifecycle.service';
 import { EventMutationPolicyService } from '../domain/event-mutation-policy.service';
+import { eventDetailChanges, eventFactChanges, queueGuestEventUpdates, scheduleChanges } from './guest-event-updates';
 import {
   AddScheduleItemCommand,
   CancelEventCommand,
@@ -239,14 +240,17 @@ export class UpdateEventDetailsHandler implements ICommandHandler<UpdateEventDet
     private readonly prisma: PrismaService,
     private readonly completeness: EventCompletenessService,
     private readonly policy: EventMutationPolicyService,
+    private readonly outbox: OutboxService,
   ) {}
 
-  async execute({ actor, eventId, input, requestId }: UpdateEventDetailsCommand) {
-    const existing = await this.prisma.event.findUnique({ where: { id: eventId } });
+  async execute({ actor, eventId, input, requestId, context }: UpdateEventDetailsCommand) {
+    const database = context?.transaction ?? this.prisma;
+    const existing = await database.event.findUnique({ where: { id: eventId } });
     if (!existing) throw new ApplicationError(404, 'EVENT_NOT_FOUND', 'Event not found.');
     this.policy.assertMutable(actor, existing, Permission.EVENT_EDIT);
     const { facts, ...eventInput } = input;
-    const event = await this.prisma.$transaction(async (transaction) => {
+    const apply = async (transaction: Prisma.TransactionClient) => {
+      const previousFacts = facts ? await transaction.eventFact.findMany({ where: { eventId } }) : [];
       const updated = await transaction.event.update({
         where: { id: eventId },
         data: {
@@ -310,6 +314,13 @@ export class UpdateEventDetailsHandler implements ICommandHandler<UpdateEventDet
         status === updated.status
           ? updated
           : await transaction.event.update({ where: { id: eventId }, data: { status } });
+      const changes = [
+        ...eventDetailChanges(existing, finalized),
+        ...(facts ? eventFactChanges(previousFacts,
+          await transaction.eventFact.findMany({ where: { eventId } })) : []),
+      ];
+      const guestUpdateEmailsQueued = context?.deferGuestNotifications ? 0
+        : await queueGuestEventUpdates(transaction, finalized, changes, this.outbox, requestId);
       await transaction.auditLog.create({
         data: {
           actorUserId: actor.userId,
@@ -319,12 +330,12 @@ export class UpdateEventDetailsHandler implements ICommandHandler<UpdateEventDet
           entityType: 'Event',
           entityId: eventId,
           requestId,
-          metadata: { fields: Object.keys(input), dynamicDetails: facts?.length },
+          metadata: { fields: Object.keys(input), dynamicDetails: facts?.length, guestUpdateEmailsQueued },
         },
       });
-      return finalized;
-    });
-    return { ...event, completeness: this.completeness.evaluate(event) };
+      return { ...finalized, completeness: this.completeness.evaluate(finalized), guestUpdateEmailsQueued };
+    };
+    return context ? apply(context.transaction) : this.prisma.$transaction(apply, { timeout: 30_000 });
   }
 }
 
@@ -333,12 +344,12 @@ export class AddScheduleItemHandler implements ICommandHandler<AddScheduleItemCo
   constructor(
     private readonly prisma: PrismaService,
     private readonly policy: EventMutationPolicyService,
+    private readonly outbox: OutboxService,
   ) {}
 
   async execute({ actor, eventId, input, requestId }: AddScheduleItemCommand) {
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
-      select: { clientId: true, createdByUserId: true, status: true, startAt: true, endAt: true },
     });
     if (!event) throw new ApplicationError(404, 'EVENT_NOT_FOUND', 'Event not found.');
     this.policy.assertScheduleMutable(actor, event);
@@ -353,6 +364,9 @@ export class AddScheduleItemHandler implements ICommandHandler<AddScheduleItemCo
           endAt: input.endAt ? new Date(input.endAt) : undefined,
         },
       });
+      const guestUpdateEmailsQueued = await queueGuestEventUpdates(
+        transaction, event, scheduleChanges(null, item, event.timezone), this.outbox, requestId,
+      );
       await transaction.auditLog.create({
         data: {
           actorUserId: actor.userId,
@@ -362,9 +376,10 @@ export class AddScheduleItemHandler implements ICommandHandler<AddScheduleItemCo
           entityType: 'ScheduleItem',
           entityId: item.id,
           requestId,
+          metadata: { guestUpdateEmailsQueued },
         },
       });
-      return item;
+      return { ...item, guestUpdateEmailsQueued };
     });
   }
 }

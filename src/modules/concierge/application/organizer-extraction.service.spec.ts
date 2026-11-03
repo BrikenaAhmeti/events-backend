@@ -2,9 +2,12 @@ import type { CommandBus } from '@nestjs/cqrs';
 import type { AuthenticatedActor } from '../../../common/types/request.types';
 import type { FieldEncryptionService } from '../../../common/security/field-encryption.service';
 import type { PrismaService } from '../../../infrastructure/database/prisma.service';
+import type { OutboxService } from '../../../infrastructure/jobs/outbox.service';
 import type { AiProvider } from '../../../infrastructure/openai/ai.provider';
 import type { EventCompletenessService } from '../../events/domain/event-completeness.service';
 import type { EventMutationPolicyService } from '../../events/domain/event-mutation-policy.service';
+import { UpdateEventDetailsHandler } from '../../events/application/event.handlers';
+import type { UpdateEventDetailsCommand } from '../../events/application/event.messages';
 import { OrganizerExtractionService } from './organizer-extraction.service';
 
 const actor: AuthenticatedActor = {
@@ -13,6 +16,52 @@ const actor: AuthenticatedActor = {
 };
 
 describe('OrganizerExtractionService guest chat', () => {
+  it('notifies invited guests about facts and shared schedule changes applied in Concierge', async () => {
+    const event = { id: 'event-a', clientId: 'client-a', name: 'Forum', status: 'PUBLISHED', timezone: 'Europe/Athens', venue: 'Old hall' };
+    const updatedEvent = { ...event, venue: 'New hall' };
+    const original = { id: 'schedule-a', title: 'Dinner', description: null, category: null, location: 'Hall', visibility: 'SHARED',
+      startAt: new Date('2027-05-18T16:00:00Z'), endAt: new Date('2027-05-18T17:00:00Z') };
+    const transaction = {
+      event: { findUnique: vi.fn().mockResolvedValue(event), update: vi.fn().mockResolvedValue(updatedEvent), findUniqueOrThrow: vi.fn().mockResolvedValue(updatedEvent) },
+      eventFact: { findMany: vi.fn().mockResolvedValueOnce([{ key: 'dress_code', value: 'Formal' }])
+        .mockResolvedValueOnce([{ key: 'dress_code', value: 'Casual' }]), upsert: vi.fn() },
+      scheduleItem: { findMany: vi.fn().mockResolvedValue([original]),
+        update: vi.fn().mockResolvedValue({ ...original, startAt: new Date('2027-05-18T17:00:00Z'), endAt: new Date('2027-05-18T18:00:00Z') }) },
+      guest: { findMany: vi.fn().mockResolvedValue([{ id: 'guest-a' }]) },
+      auditLog: { create: vi.fn() },
+    };
+    const prisma = {
+      event: { findUnique: vi.fn().mockResolvedValue(event), findUniqueOrThrow: vi.fn().mockResolvedValue(event) },
+      scheduleItem: { findMany: vi.fn().mockResolvedValue([original]) },
+      conversation: { findFirst: vi.fn().mockResolvedValue({ id: 'conversation-a' }) },
+      conversationMessage: { create: vi.fn(({ data }) => Promise.resolve({ id: 'message-a', ...data })), findMany: vi.fn().mockResolvedValue([]) },
+      $transaction: vi.fn((work: (value: typeof transaction) => unknown) => work(transaction)),
+    } as unknown as PrismaService;
+    const createMany = vi.fn();
+    const policy = { assertScheduleMutable: vi.fn(), assertMutable: vi.fn() } as unknown as EventMutationPolicyService;
+    const completeness = { evaluate: vi.fn().mockReturnValue({ ready: true, missing: [] }) } as unknown as EventCompletenessService;
+    const outbox = { createMany } as unknown as OutboxService;
+    const updateHandler = new UpdateEventDetailsHandler(prisma, completeness, policy, outbox);
+    const service = new OrganizerExtractionService(
+      { extractEventInformation: vi.fn().mockResolvedValue({ event: { venue: 'New hall' }, guests: [],
+        facts: [{ key: 'dress_code', value: 'Casual', confidence: 1 }],
+        schedule: [{ title: 'Dinner', startAt: '2027-05-18T17:00:00.000Z' }],
+      }) } as unknown as AiProvider,
+      { execute: vi.fn((command: UpdateEventDetailsCommand) => updateHandler.execute(command)) } as unknown as CommandBus, prisma,
+      policy, completeness, {} as FieldEncryptionService, outbox,
+    );
+
+    await service.extractAndApply(actor, event.id, 'Move Dinner to 8 pm and change dress code to casual', 'request-update');
+    expect(createMany).toHaveBeenCalledOnce();
+    expect(createMany).toHaveBeenCalledWith(transaction, [expect.objectContaining({ payload: {
+      eventId: event.id, guestId: 'guest-a', eventName: 'Forum', changes: [
+        { label: 'Venue', before: 'Old hall', after: 'New hall' },
+        { label: 'Dress Code', before: 'Formal', after: 'Casual' },
+        expect.objectContaining({ label: 'Schedule: Dinner', after: expect.stringContaining('20:00 (Europe/Athens)') as string }),
+      ],
+    } })]);
+  });
+
   it('moves an existing schedule item when the organizer changes its time in chat', async () => {
     const original = { id: 'schedule-a', title: 'Dinner', startAt: new Date('2027-05-18T16:00:00Z'), endAt: new Date('2027-05-18T17:00:00Z') };
     const updateSchedule = vi.fn().mockResolvedValue({ ...original, startAt: new Date('2027-05-18T17:00:00Z') });
@@ -36,6 +85,7 @@ describe('OrganizerExtractionService guest chat', () => {
       { assertScheduleMutable: vi.fn(), assertMutable: vi.fn() } as unknown as EventMutationPolicyService,
       { evaluate: vi.fn().mockReturnValue({ ready: true, missing: [] }) } as unknown as EventCompletenessService,
       { encrypt: vi.fn() } as unknown as FieldEncryptionService,
+      {} as OutboxService,
     );
 
     const result = await service.extractAndApply(actor, 'event-a', 'Move Dinner to 8 pm', 'request-schedule');
@@ -90,6 +140,7 @@ describe('OrganizerExtractionService guest chat', () => {
       { assertMutable: vi.fn(), assertScheduleMutable: vi.fn() } as unknown as EventMutationPolicyService,
       { evaluate: vi.fn().mockReturnValue({ ready: true, missing: [] }) } as unknown as EventCompletenessService,
       { encrypt: (value?: string) => value ? `encrypted:${value}` : null } as FieldEncryptionService,
+      {} as OutboxService,
     );
 
     const result = await service.extractAndApply(

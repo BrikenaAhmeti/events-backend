@@ -2,15 +2,18 @@ import { Injectable } from '@nestjs/common';
 import { ApplicationError } from '../../../common/errors/application.error';
 import type { AuthenticatedActor } from '../../../common/types/request.types';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
+import { OutboxService } from '../../../infrastructure/jobs/outbox.service';
 import { EventMutationPolicyService } from '../domain/event-mutation-policy.service';
 import { updateScheduleItemSchema } from './event.contracts';
 import type { z } from 'zod';
+import { queueGuestEventUpdates, scheduleChanges } from './guest-event-updates';
 
 @Injectable()
 export class ScheduleItemsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly policy: EventMutationPolicyService,
+    private readonly outbox: OutboxService,
   ) {}
 
   async update(
@@ -36,27 +39,34 @@ export class ScheduleItemsService {
           endAt: input.endAt !== undefined ? endAt : undefined,
         },
       });
+      const guestUpdateEmailsQueued = await queueGuestEventUpdates(
+        transaction, event, scheduleChanges(existing, item, event.timezone), this.outbox, requestId,
+      );
       await transaction.auditLog.create({
         data: {
           actorUserId: actor.userId, clientId: event.clientId, eventId,
           action: 'SCHEDULE_ITEM_UPDATED', entityType: 'ScheduleItem', entityId: itemId,
-          requestId, metadata: { fields: Object.keys(input) },
+          requestId, metadata: { fields: Object.keys(input), guestUpdateEmailsQueued },
         },
       });
-      return item;
+      return { ...item, guestUpdateEmailsQueued };
     });
   }
 
   async delete(actor: AuthenticatedActor, requestId: string, eventId: string, itemId: string) {
     const event = await this.mutableEvent(actor, eventId);
-    const existing = await this.prisma.scheduleItem.findFirst({ where: { id: itemId, eventId }, select: { id: true } });
+    const existing = await this.prisma.scheduleItem.findFirst({ where: { id: itemId, eventId } });
     if (!existing) throw new ApplicationError(404, 'SCHEDULE_ITEM_NOT_FOUND', 'Schedule item not found.');
     await this.prisma.$transaction(async (transaction) => {
       await transaction.scheduleItem.delete({ where: { id: itemId } });
+      const guestUpdateEmailsQueued = await queueGuestEventUpdates(
+        transaction, event, scheduleChanges(existing, null, event.timezone), this.outbox, requestId,
+      );
       await transaction.auditLog.create({
         data: {
           actorUserId: actor.userId, clientId: event.clientId, eventId,
           action: 'SCHEDULE_ITEM_DELETED', entityType: 'ScheduleItem', entityId: itemId, requestId,
+          metadata: { guestUpdateEmailsQueued },
         },
       });
     });
@@ -65,7 +75,6 @@ export class ScheduleItemsService {
   private async mutableEvent(actor: AuthenticatedActor, eventId: string) {
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
-      select: { clientId: true, createdByUserId: true, status: true, startAt: true, endAt: true },
     });
     if (!event) throw new ApplicationError(404, 'EVENT_NOT_FOUND', 'Event not found.');
     this.policy.assertScheduleMutable(actor, event);

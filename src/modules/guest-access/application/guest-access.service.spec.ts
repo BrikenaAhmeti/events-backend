@@ -24,6 +24,47 @@ const createService = (invitation: unknown) => {
 };
 
 describe('GuestAccessService invitation security', () => {
+  it('returns an event-scoped update summary without exposing audit actors or previous values', async () => {
+    const createdAt = new Date();
+    const event = {
+      id: 'event-a', name: 'Leadership Forum', status: 'PUBLISHED',
+      startAt: new Date(Date.now() + 3_600_000), endAt: new Date(Date.now() + 7_200_000),
+      schedule: [], auditLogs: [{ id: 'update-a', createdAt, actorUserId: 'private-editor-id',
+        metadata: { eventName: 'Leadership Forum', actorName: 'Private Editor', actorEmail: 'private@internal.test',
+          changes: [{ label: 'Venue', before: 'Old hall', after: 'New hall' }] } }],
+    };
+    const findFirst = vi.fn().mockResolvedValue(event);
+    const service = new GuestAccessService({ event: { findFirst } } as unknown as PrismaService,
+      new TokenService(), new RateLimitService(), {} as ConfigService<Environment, true>, new GuestAccessWindowService());
+    const summary = { id: 'update-a', createdAt, eventName: 'Leadership Forum', fields: ['Venue'] };
+
+    await expect(service.guestEventUpdates(event.id, 'guest-a')).resolves.toEqual({ latestUpdate: summary });
+    const details = await service.guestEvent(event.id, 'guest-a');
+    expect(details.latestUpdate).toEqual(summary);
+    expect(details).not.toHaveProperty('auditLogs');
+    const output = JSON.stringify(details);
+    for (const privateValue of ['private-editor-id', 'Private Editor', 'private@internal.test', 'Old hall'])
+      expect(output).not.toContain(privateValue);
+    expect(findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'event-a', guests: { some: { id: 'guest-a' } } },
+      select: { status: true, startAt: true, endAt: true, auditLogs: {
+        where: { action: 'GUEST_EVENT_UPDATED' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1,
+        select: { id: true, createdAt: true, metadata: true },
+      } },
+    }));
+  });
+
+  it('rejects update checks for another event and ignores malformed notification metadata', async () => {
+    const findFirst = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
+      status: 'PUBLISHED', startAt: new Date(Date.now() + 3_600_000), endAt: new Date(Date.now() + 7_200_000),
+      auditLogs: [{ id: 'update-a', createdAt: new Date(), metadata: { actorName: 'Private editor' } }],
+    });
+    const service = new GuestAccessService({ event: { findFirst } } as unknown as PrismaService,
+      new TokenService(), new RateLimitService(), {} as ConfigService<Environment, true>, new GuestAccessWindowService());
+    await expect(service.guestEventUpdates('other-event', 'guest-a')).rejects.toMatchObject({ code: 'GUEST_ACCESS_DENIED' });
+    await expect(service.guestEventUpdates('event-a', 'guest-a')).resolves.toEqual({ latestUpdate: null });
+  });
+
   it('opens a personal link with its token alone, including on return visits, and stores only hashed session tokens', async () => {
     const token = new TokenService().issue();
     const event = {

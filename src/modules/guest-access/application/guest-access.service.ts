@@ -9,6 +9,14 @@ import { RateLimitService } from '../../../common/security/rate-limit.service';
 import { TokenService } from '../../../common/security/token.service';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { GuestAccessWindowService } from './guest-access-window.service';
+import { GUEST_EVENT_UPDATE_ACTION, guestEventUpdateSummary } from '../../../common/events/guest-event-update';
+
+const latestGuestUpdate = {
+  where: { action: GUEST_EVENT_UPDATE_ACTION },
+  orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
+  take: 1,
+  select: { id: true, createdAt: true, metadata: true },
+};
 
 export const identifyGuestSchema = z.object({
   fullName: z.string().trim().min(2).max(200),
@@ -118,6 +126,7 @@ export class GuestAccessService {
   async guestEvent(eventId: string, guestId: string) {
     const event = await this.prisma.event.findFirst({
       where: { id: eventId, guests: { some: { id: guestId } } },
+      relationLoadStrategy: 'join',
       select: {
         id: true,
         name: true,
@@ -136,6 +145,7 @@ export class GuestAccessService {
         timezone: true,
         organizerName: true,
         status: true,
+        auditLogs: latestGuestUpdate,
         schedule: {
           where: { visibility: 'SHARED' },
           orderBy: { startAt: 'asc' },
@@ -155,7 +165,19 @@ export class GuestAccessService {
     if (!event)
       throw new ApplicationError(403, 'GUEST_ACCESS_DENIED', 'Guest access is not valid.');
     this.accessWindow.assertActive(event);
-    return { ...event, accessClosesAt: this.accessWindow.closesAt(event) };
+    const { auditLogs, ...details } = event;
+    return { ...details, accessClosesAt: this.accessWindow.closesAt(event), latestUpdate: guestEventUpdateSummary(auditLogs?.[0]) };
+  }
+
+  async guestEventUpdates(eventId: string, guestId: string) {
+    const event = await this.prisma.event.findFirst({
+      where: { id: eventId, guests: { some: { id: guestId } } },
+      relationLoadStrategy: 'join',
+      select: { status: true, startAt: true, endAt: true, auditLogs: latestGuestUpdate },
+    });
+    if (!event) throw new ApplicationError(403, 'GUEST_ACCESS_DENIED', 'Guest access is not valid.');
+    this.accessWindow.assertActive(event);
+    return { latestUpdate: guestEventUpdateSummary(event.auditLogs?.[0]) };
   }
 
   private async createSession(
