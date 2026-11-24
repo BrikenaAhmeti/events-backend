@@ -120,6 +120,7 @@ export const updateEventSchema = z.object({
 
 export const updateEventDetailsSchema = updateEventSchema.extend({
   facts: z.array(eventFactInputSchema).max(200).optional(),
+  removedFactKeys: z.array(z.string().min(1).max(160)).max(200).optional(),
 });
 
 const lifecycleFilterSchema = z.enum(['UNSCHEDULED', 'UPCOMING', 'ONGOING', 'PAST', 'CANCELLED']);

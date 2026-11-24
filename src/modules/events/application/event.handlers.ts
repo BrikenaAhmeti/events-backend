@@ -248,9 +248,10 @@ export class UpdateEventDetailsHandler implements ICommandHandler<UpdateEventDet
     const existing = await database.event.findUnique({ where: { id: eventId } });
     if (!existing) throw new ApplicationError(404, 'EVENT_NOT_FOUND', 'Event not found.');
     this.policy.assertMutable(actor, existing, Permission.EVENT_EDIT);
-    const { facts, ...eventInput } = input;
+    const { facts, removedFactKeys, ...eventInput } = input;
+    const editsFacts = facts !== undefined || Boolean(removedFactKeys?.length);
     const apply = async (transaction: Prisma.TransactionClient) => {
-      const previousFacts = facts ? await transaction.eventFact.findMany({ where: { eventId } }) : [];
+      const previousFacts = editsFacts ? await transaction.eventFact.findMany({ where: { eventId } }) : [];
       const updated = await transaction.event.update({
         where: { id: eventId },
         data: {
@@ -270,39 +271,47 @@ export class UpdateEventDetailsHandler implements ICommandHandler<UpdateEventDet
                 : undefined,
         },
       });
-      if (facts) {
-        const keys = facts.map(({ key }) => key);
+      const submittedFactKeys = new Set(facts?.map(({ key }) => key));
+      if (removedFactKeys !== undefined) {
+        const removed = removedFactKeys.filter((key) => !submittedFactKeys.has(key));
+        if (removed.length) await transaction.eventFact.deleteMany({ where: {
+          eventId,
+          sourceType: { in: ['USER_INPUT', 'CONCIERGE_UPDATE'] },
+          key: { in: removed },
+        } });
+      } else if (facts) {
+        // Older clients send a replacement list for manually entered details.
         await transaction.eventFact.deleteMany({
           where: {
             eventId,
             sourceType: 'USER_INPUT',
-            ...(keys.length > 0 ? { key: { notIn: keys } } : {}),
+            ...(submittedFactKeys.size > 0 ? { key: { notIn: [...submittedFactKeys] } } : {}),
           },
         });
-        for (const fact of facts) {
-          await transaction.eventFact.upsert({
-            where: { eventId_key: { eventId, key: fact.key } },
-            create: {
-              eventId,
-              key: fact.key,
-              value: fact.value,
-              sourceType: 'USER_INPUT',
-              sourceUserId: actor.userId,
-              confidence: fact.confidence,
-              precedence: 300,
-            },
-            update: {
-              value: fact.value,
-              sourceType: 'USER_INPUT',
-              sourceDocumentId: null,
-              sourcePage: null,
-              sourceSection: null,
-              sourceUserId: actor.userId,
-              confidence: fact.confidence,
-              precedence: 300,
-            },
-          });
-        }
+      }
+      for (const fact of facts ?? []) {
+        await transaction.eventFact.upsert({
+          where: { eventId_key: { eventId, key: fact.key } },
+          create: {
+            eventId,
+            key: fact.key,
+            value: fact.value,
+            sourceType: 'USER_INPUT',
+            sourceUserId: actor.userId,
+            confidence: fact.confidence,
+            precedence: 300,
+          },
+          update: {
+            value: fact.value,
+            sourceType: 'USER_INPUT',
+            sourceDocumentId: null,
+            sourcePage: null,
+            sourceSection: null,
+            sourceUserId: actor.userId,
+            confidence: fact.confidence,
+            precedence: 300,
+          },
+        });
       }
       const result = this.completeness.evaluate(updated);
       const status = ['PUBLISHED', 'CANCELLED', 'ARCHIVED'].includes(updated.status)
@@ -316,7 +325,7 @@ export class UpdateEventDetailsHandler implements ICommandHandler<UpdateEventDet
           : await transaction.event.update({ where: { id: eventId }, data: { status } });
       const changes = [
         ...eventDetailChanges(existing, finalized),
-        ...(facts ? eventFactChanges(previousFacts,
+        ...(editsFacts ? eventFactChanges(previousFacts,
           await transaction.eventFact.findMany({ where: { eventId } })) : []),
       ];
       const guestUpdateEmailsQueued = context?.deferGuestNotifications ? 0

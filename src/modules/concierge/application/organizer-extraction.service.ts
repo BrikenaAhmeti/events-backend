@@ -15,6 +15,8 @@ import { EventMutationPolicyService } from '../../events/domain/event-mutation-p
 import { Permission } from '../../memberships/domain/permission';
 import { validChatGuests } from '../../guests/application/guest.contracts';
 
+const scheduleEditSchema = scheduleItemSchema.partial({ startAt: true });
+
 @Injectable()
 export class OrganizerExtractionService {
   constructor(
@@ -73,7 +75,7 @@ export class OrganizerExtractionService {
           organizerEmail: existing.organizerEmail,
           schedule: await this.prisma.scheduleItem.findMany({
             where: { eventId }, orderBy: { startAt: 'asc' }, take: 200,
-            select: { title: true, description: true, startAt: true, endAt: true, location: true },
+            select: { title: true, description: true, startAt: true, endAt: true, location: true, category: true },
           }),
         })}`,
         `Recent conversation (context only): ${recent.reverse().map((item) => `${item.role}: ${item.content}`).join('\n')}`,
@@ -105,12 +107,12 @@ export class OrganizerExtractionService {
         this.policy.assertMutable(actor, existing, Permission.EVENT_EDIT);
       let updated: Record<string, unknown> | null = null;
       const validSchedule = candidate.schedule.flatMap((item) => {
-        const result = scheduleItemSchema.safeParse(item);
+        const result = scheduleEditSchema.safeParse(item);
         return result.success ? [result.data] : [];
       });
       if (parsedGuests.guests.length)
         this.policy.assertMutable(actor, existing, Permission.GUEST_MANAGE);
-      const scheduleUpdateRequested = /\b(update|change|move|reschedul\w*|shift|correct|instead|postpone|now at|now starts?|new time)\b/i.test(text);
+      const scheduleUpdateRequested = /\b(update|change|edit|revise|move|reschedul\w*|shift|correct|instead|postpone|now at|now starts?|new time)\b/i.test(text);
       let scheduleChanges = 0;
       const scheduleNeedsReview: string[] = [];
       const addedGuests = await this.prisma.$transaction(async (transaction) => {
@@ -156,38 +158,49 @@ export class OrganizerExtractionService {
           where: { eventId },
         });
         for (const item of validSchedule) {
-          const startAt = new Date(item.startAt);
-          const matches = schedule.filter(
-            (current) =>
-              current.title.toLowerCase() === item.title.toLowerCase(),
-          );
-          if (matches.some((current) => current.startAt.getTime() === startAt.getTime())) continue;
-          if (scheduleUpdateRequested && matches.length !== 1) {
+          const requestedStart = item.startAt ? new Date(item.startAt) : undefined;
+          const requestedEnd = item.endAt ? new Date(item.endAt) : undefined;
+          const matches = schedule.filter((current) => current.title.toLowerCase() === item.title.toLowerCase());
+          const sameStart = matches.some((current) => current.startAt.getTime() === requestedStart?.getTime());
+          const updateExisting = scheduleUpdateRequested || sameStart || !requestedStart;
+          const current = updateExisting && matches.length === 1 ? matches[0] : undefined;
+          if (updateExisting && !current) {
             scheduleNeedsReview.push(item.title);
             continue;
           }
-          if (scheduleUpdateRequested) {
-            const current = matches[0];
-            if (!current) continue;
-            const duration = current.endAt ? current.endAt.getTime() - current.startAt.getTime() : null;
+          if (current) {
+            const startAt = requestedStart ?? current.startAt;
+            const moved = startAt.getTime() !== current.startAt.getTime();
+            const endAt = requestedEnd ?? (moved && current.endAt
+              ? new Date(startAt.getTime() + current.endAt.getTime() - current.startAt.getTime())
+              : current.endAt);
+            if (endAt && endAt <= startAt) {
+              scheduleNeedsReview.push(item.title);
+              continue;
+            }
+            const location = item.location ?? current.location;
+            const description = item.description ?? current.description;
+            const category = item.category ?? current.category;
+            if (!moved && endAt?.getTime() === current.endAt?.getTime() &&
+              location === current.location && description === current.description && category === current.category)
+              continue;
             const changed = await transaction.scheduleItem.update({
               where: { id: current.id },
-              data: {
-                startAt,
-                endAt: item.endAt ? new Date(item.endAt) : duration && duration > 0
-                  ? new Date(startAt.getTime() + duration) : undefined,
-                location: item.location,
-              },
+              data: { startAt, endAt, location, description, category },
             });
             changes.push(...guestScheduleChanges(current, changed, existing.timezone, notificationEvent.timezone));
             scheduleChanges++;
-          } else {
+          } else if (requestedStart) {
+            if (requestedEnd && requestedEnd <= requestedStart) {
+              scheduleNeedsReview.push(item.title);
+              continue;
+            }
             const created = await transaction.scheduleItem.create({
               data: {
                 eventId,
                 title: item.title,
-                startAt,
-                endAt: item.endAt ? new Date(item.endAt) : undefined,
+                startAt: requestedStart,
+                endAt: requestedEnd,
                 location: item.location,
                 description: item.description,
                 category: item.category,
@@ -245,7 +258,7 @@ export class OrganizerExtractionService {
         ? `I still need email addresses for: ${parsedGuests.missingEmails.join(', ')}. ` : '';
       const scheduleSummary = scheduleChanges ? `${scheduleChanges} schedule item${scheduleChanges === 1 ? '' : 's'} added or updated. ` : '';
       const scheduleReviewSummary = scheduleNeedsReview.length
-        ? `I could not identify a unique existing schedule item for: ${scheduleNeedsReview.join(', ')}. Edit it directly on the Schedule page or specify its current title. ` : '';
+        ? `These schedule items need review: ${scheduleNeedsReview.join(', ')}. Specify the existing title or the correct times, or make the change on the Schedule page. ` : '';
       const applied = Boolean(updated) || candidate.facts.length > 0 || scheduleChanges > 0 || addedGuests > 0;
       const content = `${eventSummary}${guestSummary}${scheduleSummary}${scheduleReviewSummary}${missingEmailSummary}${!applied && !scheduleNeedsReview.length
         ? 'I could not identify an event change to apply. Give a specific field, guest, or schedule item to update.'

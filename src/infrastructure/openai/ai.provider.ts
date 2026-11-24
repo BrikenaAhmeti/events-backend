@@ -24,7 +24,14 @@ export type EventExtractionCandidate = {
     organizerEmail?: string;
   };
   facts: Array<{ key: string; value: string; confidence: number }>;
-  schedule: Array<{ title: string; startAt: string; endAt?: string; location?: string }>;
+  schedule: Array<{
+    title: string;
+    startAt?: string;
+    endAt?: string;
+    location?: string;
+    description?: string;
+    category?: string;
+  }>;
   guests?: Array<{
     fullName: string;
     email: string | null;

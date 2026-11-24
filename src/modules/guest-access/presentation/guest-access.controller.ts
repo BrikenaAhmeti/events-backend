@@ -1,10 +1,13 @@
-import { Body, Controller, Get, Header, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
+import { z } from 'zod';
 import { Public } from '../../../common/decorators/public.decorator';
 import type { RequestContext } from '../../../common/types/request.types';
 import { GuestAccessService } from '../application/guest-access.service';
 import { GuestSessionGuard } from './guest-session.guard';
+
+const guestUpdateCursorSchema = z.union([z.literal('start'), z.uuid()]).optional();
 
 @Public()
 @ApiTags('Guest access')
@@ -56,7 +59,7 @@ export class GuestAccessController {
   @UseGuards(GuestSessionGuard)
   @Get('guest/events/:eventId/updates')
   @Header('Cache-Control', 'private, no-store')
-  guestEventUpdates(@Param('eventId') eventId: string, @Req() request: RequestContext) {
-    return this.access.guestEventUpdates(eventId, request.guestActor?.guestId ?? '');
+  guestEventUpdates(@Param('eventId') eventId: string, @Req() request: RequestContext, @Query('after') after: unknown) {
+    return this.access.guestEventUpdates(eventId, request.guestActor?.guestId ?? '', guestUpdateCursorSchema.parse(after));
   }
 }

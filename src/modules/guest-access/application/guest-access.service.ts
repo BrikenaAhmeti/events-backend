@@ -11,11 +11,12 @@ import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { GuestAccessWindowService } from './guest-access-window.service';
 import { GUEST_EVENT_UPDATE_ACTION, guestEventUpdateSummary } from '../../../common/events/guest-event-update';
 
+const guestUpdateFields = { id: true, createdAt: true, metadata: true } as const;
 const latestGuestUpdate = {
   where: { action: GUEST_EVENT_UPDATE_ACTION },
   orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
   take: 1,
-  select: { id: true, createdAt: true, metadata: true },
+  select: guestUpdateFields,
 };
 
 export const identifyGuestSchema = z.object({
@@ -169,7 +170,7 @@ export class GuestAccessService {
     return { ...details, accessClosesAt: this.accessWindow.closesAt(event), latestUpdate: guestEventUpdateSummary(auditLogs?.[0]) };
   }
 
-  async guestEventUpdates(eventId: string, guestId: string) {
+  async guestEventUpdates(eventId: string, guestId: string, after?: string) {
     const event = await this.prisma.event.findFirst({
       where: { id: eventId, guests: { some: { id: guestId } } },
       relationLoadStrategy: 'join',
@@ -177,7 +178,38 @@ export class GuestAccessService {
     });
     if (!event) throw new ApplicationError(403, 'GUEST_ACCESS_DENIED', 'Guest access is not valid.');
     this.accessWindow.assertActive(event);
-    return { latestUpdate: guestEventUpdateSummary(event.auditLogs?.[0]) };
+    const latestUpdate = guestEventUpdateSummary(event.auditLogs[0]);
+    if (!latestUpdate || !after || latestUpdate.id === after) return { latestUpdate };
+
+    const updateScope = { eventId, action: GUEST_EVENT_UPDATE_ACTION };
+    const baseline = after === 'start' ? null : await this.prisma.auditLog.findFirst({
+      where: { ...updateScope, id: after },
+      select: { id: true, createdAt: true },
+    });
+    if (after !== 'start' && !baseline) return { latestUpdate };
+
+    const records = await this.prisma.auditLog.findMany({
+      where: {
+        ...updateScope,
+        ...(baseline && { OR: [
+          { createdAt: { gt: baseline.createdAt } },
+          { createdAt: baseline.createdAt, id: { gt: baseline.id } },
+        ] }),
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: guestUpdateFields,
+      take: 50,
+    });
+    const updates = records.flatMap((record) => {
+      const summary = guestEventUpdateSummary(record);
+      return summary ? [summary] : [];
+    });
+    const lastUpdate = updates.at(-1);
+    if (!lastUpdate) return { latestUpdate };
+    return { latestUpdate: {
+      ...lastUpdate,
+      fields: [...new Set(updates.flatMap(({ fields }) => fields))],
+    } };
   }
 
   private async createSession(

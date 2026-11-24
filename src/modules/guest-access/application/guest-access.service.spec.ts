@@ -65,6 +65,37 @@ describe('GuestAccessService invitation security', () => {
     await expect(service.guestEventUpdates('event-a', 'guest-a')).resolves.toEqual({ latestUpdate: null });
   });
 
+  it('includes each changed field when several edits arrive between guest polls', async () => {
+    const createdAt = new Date();
+    const baseline = { id: 'update-a', createdAt };
+    const details = {
+      id: 'update-b', createdAt,
+      metadata: { eventName: 'Leadership Forum', changes: [{ label: 'Dress Code', before: null, after: 'Casual' }] },
+    };
+    const venue = {
+      id: 'update-c', createdAt,
+      metadata: { eventName: 'Leadership Forum', changes: [{ label: 'Venue', before: 'Old hall', after: 'New hall' }] },
+    };
+    const findMany = vi.fn().mockResolvedValue([details, venue]);
+    const service = new GuestAccessService({
+      event: { findFirst: vi.fn().mockResolvedValue({
+        status: 'PUBLISHED', startAt: new Date(Date.now() + 3_600_000), endAt: new Date(Date.now() + 7_200_000),
+        auditLogs: [venue],
+      }) },
+      auditLog: { findFirst: vi.fn().mockResolvedValue(baseline), findMany },
+    } as unknown as PrismaService, new TokenService(), new RateLimitService(),
+    {} as ConfigService<Environment, true>, new GuestAccessWindowService());
+
+    await expect(service.guestEventUpdates('event-a', 'guest-a', baseline.id)).resolves.toEqual({ latestUpdate: {
+      id: venue.id, createdAt, eventName: 'Leadership Forum', fields: ['Dress Code', 'Venue'],
+    } });
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      eventId: 'event-a', action: 'GUEST_EVENT_UPDATED', OR: [
+        { createdAt: { gt: baseline.createdAt } }, { createdAt: baseline.createdAt, id: { gt: baseline.id } },
+      ],
+    } }));
+  });
+
   it('opens a personal link with its token alone, including on return visits, and stores only hashed session tokens', async () => {
     const token = new TokenService().issue();
     const event = {

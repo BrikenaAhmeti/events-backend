@@ -482,10 +482,11 @@ describe('UpdateEventDetailsHandler', () => {
     expect(transaction).not.toHaveBeenCalled();
   });
 
-  it('persists flexible titled event details without fixed information fields', async () => {
+  it('persists new details and notifies guests when a previously shared detail is removed', async () => {
+    const existing = { ...readyEvent, status: 'PUBLISHED', createdByUserId: actor.userId };
     const updateEvent = vi
-      .fn<(input: { data: Record<string, unknown> }) => Promise<typeof readyEvent>>()
-      .mockResolvedValue(readyEvent);
+      .fn<(input: { data: Record<string, unknown> }) => Promise<typeof existing>>()
+      .mockResolvedValue(existing);
     const upsertFact = vi
       .fn<
         (input: {
@@ -497,15 +498,18 @@ describe('UpdateEventDetailsHandler', () => {
     const databaseTransaction = {
       event: { update: updateEvent },
       eventFact: {
-        findMany: vi.fn().mockResolvedValue([]),
-        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+        findMany: vi.fn()
+          .mockResolvedValueOnce([{ key: 'previous_pickup', value: 'Use the north entrance.' }])
+          .mockResolvedValueOnce([{ key: 'Shuttle pickup', value: 'Meet in the hotel lobby at 08:30.' }]),
+        deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
         upsert: upsertFact,
       },
+      guest: { findMany: vi.fn().mockResolvedValue([{ id: 'guest-a' }]) },
       auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-a' }) },
     };
     const prisma = {
       event: {
-        findUnique: vi.fn().mockResolvedValue({ ...readyEvent, createdByUserId: actor.userId }),
+        findUnique: vi.fn().mockResolvedValue(existing),
       },
       $transaction: vi.fn((work: (transaction: typeof databaseTransaction) => unknown) =>
         work(databaseTransaction),
@@ -513,15 +517,17 @@ describe('UpdateEventDetailsHandler', () => {
     } as unknown as PrismaService;
     const authorization = new AuthorizationService();
     const lifecycle = new EventLifecycleService();
+    const createMany = vi.fn();
     const handler = new UpdateEventDetailsHandler(
       prisma,
       new EventCompletenessService(),
       new EventMutationPolicyService(authorization, lifecycle),
-      { createMany: vi.fn() } as unknown as OutboxService,
+      { createMany } as unknown as OutboxService,
     );
 
     await handler.execute(
       new UpdateEventDetailsCommand(actor, 'request-details', readyEvent.id, {
+        removedFactKeys: ['previous_pickup'],
         facts: [
           {
             key: 'Shuttle pickup',
@@ -538,6 +544,19 @@ describe('UpdateEventDetailsHandler', () => {
       sourceType: 'USER_INPUT',
     });
     expect(updateEvent.mock.calls[0]?.[0].data).not.toHaveProperty('facts');
+    expect(updateEvent.mock.calls[0]?.[0].data).not.toHaveProperty('removedFactKeys');
+    expect(databaseTransaction.eventFact.deleteMany).toHaveBeenCalledWith({ where: {
+      eventId: existing.id,
+      sourceType: { in: ['USER_INPUT', 'CONCIERGE_UPDATE'] },
+      key: { in: ['previous_pickup'] },
+    } });
+    expect(createMany).toHaveBeenCalledWith(databaseTransaction, [expect.objectContaining({ payload: {
+      eventId: existing.id, guestId: 'guest-a', eventName: existing.name,
+      changes: [
+        { label: 'Previous Pickup', before: 'Use the north entrance.', after: null },
+        { label: 'Shuttle Pickup', before: null, after: 'Meet in the hotel lobby at 08:30.' },
+      ],
+    } })]);
   });
 });
 
