@@ -104,6 +104,77 @@ SMTP now requires encrypted transport and uses a stable Message-ID under the con
 
 Generate local previews and `.eml` files without sending anything with `pnpm exec tsx scripts/preview-emails.ts`. It writes HTML, plain text and MIME email files to the system temporary directory; an optional output directory can be passed as the final argument. These use demonstration links only. Open `index.html` to review all three templates. For a real delivery check, verify the deployed environment and send only to an authorized test recipient, then inspect the received authentication headers.
 
+## WhatsApp guest messaging
+
+Guest invitations can also go to WhatsApp when the guest has agreed to receive messages from Feliam. Record consent and an international phone number on the guest form or enter `Yes` in the `WhatsApp opt-in` column of a guest import. The Guest access page also has **Send existing invitations on WhatsApp** for guests who opted in after their invitations were created. WhatsApp invitations link to the event page, where guests confirm their name and email to open the web concierge. Guests can also reply directly in WhatsApp. They can reply `STOP` to unsubscribe or `HELP` for the event team’s contact information.
+
+### Test and live setup
+
+1. Apply the database migration to the intended environment and use an HTTPS frontend for `PUBLIC_APP_URL`.
+2. In the Meta WhatsApp API setup panel, identify the messaging account and sender phone-number ID. Set the five variables under `WHATSAPP_TEST_` or `WHATSAPP_LIVE_` in `.env.example` for each sender. Select the sender with `WHATSAPP_MODE=test` or `WHATSAPP_MODE=live`. Environment changes in Vercel take effect on a new deployment. [Meta App Dashboard](https://developers.facebook.com/apps) · [Vercel environment variables](https://vercel.com/docs/environment-variables/managing-environment-variables)
+3. Use the test token from API Setup for a smoke test and a credential with `whatsapp_business_messaging` for the live sender. In test mode, set `WHATSAPP_TEST_RECIPIENTS` to the international numbers approved for the test sender in Meta, separated by commas. The test mode also restricts messages to these numbers in the backend.
+4. Use the app secret for each sender’s Meta app and a random verification token of at least 32 characters. Set the app’s callback URL to `https://<backend-host>/api/v1/webhooks/whatsapp`, verify it with the matching token and subscribe the intended messaging account to the app’s `messages` webhook.
+5. Select the approved templates on the sending account. Use the frontend host of that environment in each template’s button URL. The names and language must match the environment variables. For a first test-sender delivery, Meta provides the `hello_world` template in API Setup. [Meta Cloud API setup](https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started) · [Meta template approval](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview)
+
+With the approved templates in a test account, publish a sample event, invite an opted-in test guest, scan the QR or open the button link, reply with an event question, then change the venue and check the update. The live sender uses the same flow. The application defaults to `WHATSAPP_MODE=off`.
+
+For an offline delivery check, point `WHATSAPP_TEST_DATABASE_URL` at a migrated local scratch database and run `pnpm test:integration`. The test writes sample invitations to that database and simulates the WhatsApp and concierge providers.
+
+### Event link and QR code
+
+Add a dynamic URL button named **View event** to both templates. Use `<PUBLIC_APP_URL>/e/{{1}}` without a trailing slash on the frontend base URL. For the Feliam frontend, enter `https://feliam.vercel.app/e/{{1}}`. A sample button URL is `https://feliam.vercel.app/e/riverside`, with `riverside` as the variable value if Meta asks for it separately. Use your test frontend host when preparing templates for a separate test environment.
+
+Attach a QR image to the invitation header. The button and QR code both open the same guest page for the event. The backend fills in the event path and generates its QR image when the invitation is sent. [Meta URL buttons and samples](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/components#url-buttons)
+
+### Invitation template
+
+Create `feliam_event_invitation_v1` in English (US) with positional variables and an image header. Upload a sample QR image for review.
+
+```text
+Hi {{1}},
+
+{{2}} has invited you to {{3}}.
+
+*When* {{4}}
+*Where* {{5}}
+
+Tap View event or scan the QR code for the event details. You can reply here with any questions.
+```
+
+Sample body values in order
+
+1. Avery
+2. Riverfront Events
+3. Riverside Forum
+4. Wednesday 12 May 2027 from 09.00 to 17.00 EEST
+5. Riverside Conference Centre, 10 River Road
+
+Use **Reply STOP to unsubscribe.** as the footer. Submit the initial invitation as Marketing and follow Meta’s reviewed category.
+
+### Event update template
+
+Use `feliam_event_update_v1` in English (US) with positional variables. Use **Reply STOP to unsubscribe.** as the footer.
+
+```text
+Hi {{1}},
+
+{{2}} shared an update for {{3}}.
+
+*What changed*
+{{4}}
+
+Tap View event for the latest details.
+```
+
+Sample body values in order
+
+1. Avery
+2. Riverfront Events
+3. Riverside Forum
+4. Dinner has moved to River Lounge.
+
+For a cancellation, the last variable reads **The event has been cancelled.** Submit as Utility for updates tied to an existing invitation and follow Meta’s reviewed category. [Meta template categories](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-categorization)
+
 ## OpenAI setup
 
 Create a project-scoped API key and fill:

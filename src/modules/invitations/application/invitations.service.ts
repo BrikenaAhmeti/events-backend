@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import type { Environment } from '../../../common/config/environment';
 import { ApplicationError } from '../../../common/errors/application.error';
 import type { AuthenticatedActor } from '../../../common/types/request.types';
+import { whatsappSender } from '../../../common/whatsapp/whatsapp-settings';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { OutboxService } from '../../../infrastructure/jobs/outbox.service';
 import { AuthorizationService } from '../../memberships/application/authorization.service';
@@ -11,6 +12,7 @@ import { QrCodeService } from './qr-code.service';
 import { GuestAccessWindowService } from '../../guest-access/application/guest-access-window.service';
 import { EventMutationPolicyService } from '../../events/domain/event-mutation-policy.service';
 import { queueGuestInvitations } from './queue-guest-invitations';
+import { queueWhatsAppInvitations, WHATSAPP_INVITATION } from '../../whatsapp/whatsapp-jobs';
 
 @Injectable()
 export class InvitationsService {
@@ -26,7 +28,8 @@ export class InvitationsService {
 
   async list(actor: AuthenticatedActor, eventId: string) {
     const event = await this.authorize(actor, eventId, Permission.INVITATION_READ);
-    const items = await this.prisma.invitation.findMany({
+    const sender = whatsappSender(this.config);
+    const invitations = await this.prisma.invitation.findMany({
       where: { eventId: event.id },
       orderBy: { createdAt: 'desc' },
       take: 200,
@@ -39,11 +42,26 @@ export class InvitationsService {
         acceptedAt: true,
         revokedAt: true,
         failureCode: true,
-        guest: { select: { id: true, fullName: true, email: true } },
+        guest: { select: { id: true, fullName: true, email: true, whatsappNumber: true } },
+        ...(sender ? {
+          whatsappDeliveries: {
+            where: { senderId: sender.id, kind: WHATSAPP_INVITATION },
+            orderBy: { createdAt: 'desc' }, take: 1, select: { status: true, recipient: true },
+          },
+        } : {}),
       },
+    });
+    const items = invitations.map(({ guest, whatsappDeliveries, ...invitation }) => {
+      const delivery = whatsappDeliveries?.[0];
+      return {
+        ...invitation,
+        guest: guest && { id: guest.id, fullName: guest.fullName, email: guest.email },
+        whatsappStatus: delivery && delivery.recipient === guest?.whatsappNumber ? delivery.status : null,
+      };
     });
     return {
       items,
+      whatsappAvailable: Boolean(sender),
       summary: Object.fromEntries(
         ['PENDING', 'QUEUED', 'SENT', 'FAILED', 'REVOKED', 'ACCEPTED'].map((status) => [
           status,
@@ -83,7 +101,7 @@ export class InvitationsService {
         );
       const count = await queueGuestInvitations(
         transaction, event, this.accessWindow.closesAt(event), this.outbox,
-        guestIds,
+        guestIds, whatsappSender(this.config),
       );
       if (count === 0) return 0;
       await transaction.auditLog.create({
@@ -122,13 +140,51 @@ export class InvitationsService {
         data: { status: 'REVOKED', revokedAt: new Date(), tokenHash: null, tokenEncrypted: null },
       });
       const queued = await queueGuestInvitations(
-        transaction, event, this.accessWindow.closesAt(event), this.outbox, [guestId],
+        transaction, event, this.accessWindow.closesAt(event), this.outbox, [guestId], whatsappSender(this.config),
       );
       if (queued) await transaction.auditLog.create({
         data: {
           actorUserId: actor.userId, clientId: event.clientId, eventId,
           action: 'INVITATION_RESENT', entityType: 'Guest', entityId: guestId,
           requestId, metadata: { queued },
+        },
+      });
+      return { queued };
+    }, { timeout: 30_000 });
+  }
+
+  async sendWhatsApp(actor: AuthenticatedActor, requestId: string, eventId: string, guestIds?: string[]) {
+    const event = await this.authorize(actor, eventId, Permission.INVITATION_SEND);
+    this.accessWindow.assertActive(event);
+    const sender = whatsappSender(this.config);
+    if (!sender) throw new ApplicationError(503, 'WHATSAPP_DISABLED', 'WhatsApp messaging is unavailable.');
+    return this.prisma.$transaction(async (transaction) => {
+      const validInvitation = {
+        type: 'PERSONALIZED' as const, status: { not: 'REVOKED' as const },
+        revokedAt: null, expiresAt: { gt: new Date() },
+      };
+      const guests = await transaction.guest.findMany({
+        where: {
+          eventId,
+          ...(guestIds ? { id: { in: guestIds } } : {}),
+          whatsappNumber: sender.recipients ? { in: [...sender.recipients] } : { not: null },
+          invitations: { some: validInvitation },
+        },
+        select: {
+          whatsappNumber: true,
+          invitations: { where: validInvitation, orderBy: { createdAt: 'desc' }, take: 1, select: { id: true } },
+        },
+      });
+      const candidates = guests.flatMap(({ invitations, whatsappNumber }) =>
+        invitations.map(({ id }) => ({ id, whatsappNumber })));
+      let queued = 0;
+      for (let offset = 0; offset < candidates.length; offset += 1_000)
+        queued += await queueWhatsAppInvitations(transaction, event, sender, candidates.slice(offset, offset + 1_000), true);
+      if (queued) await transaction.auditLog.create({
+        data: {
+          actorUserId: actor.userId, clientId: event.clientId, eventId,
+          action: 'WHATSAPP_INVITATIONS_REQUESTED', entityType: 'Event', entityId: eventId,
+          requestId, metadata: { count: queued },
         },
       });
       return { queued };

@@ -26,6 +26,8 @@ const headingAliases: Record<string, keyof GuestInput> = {
   title: 'jobTitle',
   phone: 'phone',
   telephone: 'phone',
+  whatsappoptin: 'whatsappOptIn',
+  whatsapp_opt_in: 'whatsappOptIn',
   group: 'guestGroup',
   guestgroup: 'guestGroup',
   notes: 'notes',
@@ -168,7 +170,15 @@ export class GuestImportService {
           mapping[key] ? [[mapping[key], value]] : [],
         ),
       );
-      const result = guestSchema.safeParse(mapped);
+      const consent = mapped.whatsappOptIn?.trim().toLowerCase();
+      const data = {
+        ...mapped,
+        ...(consent === undefined ? {} : {
+          whatsappOptIn: ['yes', 'true'].includes(consent) ? true
+            : ['', 'no', 'false'].includes(consent) ? false : consent,
+        }),
+      };
+      const result = guestSchema.safeParse(data);
       if (!result.success) {
         const errors = result.error.issues.map(({ message }) => message);
         invalidRows.push({
@@ -176,7 +186,11 @@ export class GuestImportService {
           values: record,
           errors,
         });
-        rows.push({ row: index + 2, values: record, data: mapped, errors, duplicate: false });
+        rows.push({
+          row: index + 2, values: record,
+          data: { ...mapped, ...(typeof data.whatsappOptIn === 'boolean' ? { whatsappOptIn: data.whatsappOptIn } : {}) },
+          errors, duplicate: false,
+        });
         return;
       }
       if (seen.has(result.data.email)) {

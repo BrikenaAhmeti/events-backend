@@ -56,7 +56,9 @@ describe('queueGuestEventUpdates', () => {
     const guests = Array.from({ length: 1_005 }, (_, index) => ({ id: `guest-${index}` }));
     const findMany = vi.fn().mockResolvedValue(guests);
     const create = vi.fn();
-    const transaction = { guest: { findMany }, auditLog: { create } } as unknown as Prisma.TransactionClient;
+    const transaction = {
+      guest: { findMany }, auditLog: { create }, whatsAppDelivery: { findMany: vi.fn().mockResolvedValue([]) },
+    } as unknown as Prisma.TransactionClient;
     const outbox = { createMany: vi.fn<OutboxService['createMany']>().mockResolvedValue({ count: 1 }) };
     expect(await queueGuestEventUpdates(transaction, event, changes, outbox as unknown as OutboxService, 'request-a')).toBe(1_005);
     expect(create).toHaveBeenCalledWith({ data: {
@@ -79,7 +81,9 @@ describe('queueGuestEventUpdates', () => {
   it('records an in-app update even without email recipients, but stays silent for drafts and unchanged saves', async () => {
     const findMany = vi.fn().mockResolvedValue([]);
     const create = vi.fn();
-    const transaction = { guest: { findMany }, auditLog: { create } } as unknown as Prisma.TransactionClient;
+    const transaction = {
+      guest: { findMany }, auditLog: { create }, whatsAppDelivery: { findMany: vi.fn().mockResolvedValue([]) },
+    } as unknown as Prisma.TransactionClient;
     const outbox = { createMany: vi.fn() };
     for (const status of ['DRAFT', 'READY', 'CANCELLED', 'ARCHIVED'] as const)
       expect(await queueGuestEventUpdates(transaction, { ...event, status }, changes, outbox as unknown as OutboxService, 'request-a')).toBe(0);

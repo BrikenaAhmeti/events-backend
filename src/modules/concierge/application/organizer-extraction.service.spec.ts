@@ -30,6 +30,7 @@ describe('OrganizerExtractionService guest chat', () => {
       scheduleItem: { findMany: vi.fn().mockResolvedValue([original]),
         update: vi.fn().mockResolvedValue(changed) },
       guest: { findMany: vi.fn().mockResolvedValue([{ id: 'guest-a' }]) },
+      whatsAppDelivery: { findMany: vi.fn().mockResolvedValue([]) },
       auditLog: { create: vi.fn() },
     };
     const prisma = {

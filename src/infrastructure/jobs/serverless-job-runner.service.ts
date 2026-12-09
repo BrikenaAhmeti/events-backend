@@ -3,6 +3,7 @@ import { waitUntil } from '@vercel/functions';
 import { DocumentProcessingWorker } from '../../modules/documents/application/document-processing.worker';
 import { EventPublicationWorker } from '../../modules/events/application/event-publication.worker';
 import { CommunicationWorker } from '../../modules/invitations/application/communication.worker';
+import { WhatsAppWorker } from '../../modules/whatsapp/whatsapp.worker';
 import { OutboxService } from './outbox.service';
 
 @Injectable()
@@ -15,6 +16,7 @@ export class ServerlessJobRunner {
     private readonly communications: CommunicationWorker,
     private readonly documents: DocumentProcessingWorker,
     private readonly publications: EventPublicationWorker,
+    private readonly whatsapp: WhatsAppWorker,
   ) {}
 
   schedule(): void {
@@ -43,6 +45,7 @@ export class ServerlessJobRunner {
         this.communications.tick(),
         this.documents.tick(),
         this.publications.tick(),
+        this.whatsapp.tick(),
       ]);
       workFound = dispatched > 0 || processed.some(Boolean);
     }

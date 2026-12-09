@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { ApplicationError } from '../../../common/errors/application.error';
 import { FieldEncryptionService } from '../../../common/security/field-encryption.service';
 import type { AuthenticatedActor } from '../../../common/types/request.types';
+import { internationalWhatsAppNumber } from '../../../common/whatsapp/whatsapp-number';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { AuthorizationService } from '../../memberships/application/authorization.service';
 import { Permission } from '../../memberships/domain/permission';
@@ -96,6 +97,7 @@ export class GuestsService {
       company: guest.company,
       jobTitle: guest.jobTitle,
       phone: guest.phone,
+      whatsappOptIn: Boolean(guest.whatsappNumber),
       guestGroup: guest.guestGroup,
       notes: this.encryption.decrypt(guest.notesEncrypted),
       dietaryInformation: this.encryption.decrypt(guest.dietaryEncrypted),
@@ -161,11 +163,20 @@ export class GuestsService {
     const event = await this.authorizeEvent(actor, eventId, Permission.GUEST_MANAGE);
     const existing = await this.prisma.guest.findFirst({ where: { id: guestId, eventId } });
     if (!existing) throw new ApplicationError(404, 'GUEST_NOT_FOUND', 'Guest not found.');
+    const updatedPhone = internationalWhatsAppNumber(input.phone ?? existing.phone);
+    if (input.whatsappOptIn && !updatedPhone)
+      throw new ApplicationError(400, 'INVALID_WHATSAPP_NUMBER', 'Enter a WhatsApp number with its international country code.');
+    const whatsappNumber = input.whatsappOptIn ? updatedPhone
+      : input.whatsappOptIn === false || (input.phone !== undefined &&
+        updatedPhone !== internationalWhatsAppNumber(existing.phone)) ? null : undefined;
     try {
       const guest = await this.prisma.$transaction(async (transaction) => {
         const updated = await transaction.guest.update({
-          where: { id: guestId },
-          data: this.toUpdateData(input, existing.metadata),
+          where: {
+            id: guestId, eventId,
+            ...(input.phone !== undefined || input.whatsappOptIn ? { phone: existing.phone } : {}),
+          },
+          data: { ...this.toUpdateData(input, existing.metadata), whatsappNumber },
         });
         await transaction.auditLog.create({
           data: {
@@ -189,6 +200,8 @@ export class GuestsService {
           'GUEST_ALREADY_EXISTS',
           'A guest with this email already exists for the event.',
         );
+      if (typeof error === 'object' && error && 'code' in error && error.code === 'P2025')
+        throw new ApplicationError(409, 'GUEST_CHANGED', 'The guest details changed. Reopen them and try again.');
       throw error;
     }
   }
@@ -234,6 +247,7 @@ export class GuestsService {
       company: input.company,
       jobTitle: input.jobTitle,
       phone: input.phone,
+      ...(input.whatsappOptIn ? { whatsappNumber: internationalWhatsAppNumber(input.phone) } : {}),
       guestGroup: input.guestGroup,
       notesEncrypted: this.encryption.encrypt(input.notes),
       dietaryEncrypted: this.encryption.encrypt(input.dietaryInformation),

@@ -1,8 +1,15 @@
 import type { Event, Prisma, ScheduleItem } from '@prisma/client';
 import type { OutboxService } from '../../../infrastructure/jobs/outbox.service';
 import { GUEST_EVENT_UPDATE_ACTION } from '../../../common/events/guest-event-update';
+import { queueWhatsAppEventUpdates } from '../../whatsapp/whatsapp-jobs';
 
-export type GuestEventChange = { label: string; before: string | null; after: string | null };
+export type ScheduleUpdateField = 'title' | 'startAt' | 'endAt' | 'location' | 'description' | 'category';
+export type GuestEventChange = {
+  label: string;
+  before: string | null;
+  after: string | null;
+  scheduleFields?: Partial<Record<ScheduleUpdateField, string | null>>;
+};
 type EventDetails = Pick<Event,
   'name' | 'category' | 'description' | 'destination' | 'venue' | 'venueAddress' |
   'venueDetails' | 'restroomInformation' | 'accessibilityInformation' | 'parkingInformation' |
@@ -73,18 +80,34 @@ export function scheduleChanges(
 ): GuestEventChange[] {
   const sharedBefore = before?.visibility === 'SHARED' ? before : null;
   const sharedAfter = after?.visibility === 'SHARED' ? after : null;
-  const summary = (item: ScheduleDetails | null, zone: string | null) => item ? [
+  const fields = (item: ScheduleDetails | null, zone: string | null) => item ? {
+    title: item.title,
+    startAt: formatEventEmailDate(item.startAt, zone),
+    endAt: item.endAt ? formatEventEmailDate(item.endAt, zone) : null,
+    location: item.location,
+    description: item.description,
+    category: item.category ? title(item.category) : null,
+  } : null;
+  const summary = (item: ReturnType<typeof fields>) => item ? [
     item.title,
-    `Starts: ${formatEventEmailDate(item.startAt, zone)}`,
-    item.endAt ? `Ends: ${formatEventEmailDate(item.endAt, zone)}` : null,
+    `Starts: ${item.startAt}`,
+    item.endAt ? `Ends: ${item.endAt}` : null,
     item.location ? `Location: ${item.location}` : null,
     item.description,
-    item.category ? `Category: ${title(item.category)}` : null,
+    item.category ? `Category: ${item.category}` : null,
   ].filter(Boolean).join('\n') : null;
-  const previous = summary(sharedBefore, timezone);
-  const current = summary(sharedAfter, updatedTimezone);
-  if (previous === current) return [];
-  return [{ label: `Schedule: ${(sharedAfter ?? sharedBefore)!.title}`, before: previous, after: current }];
+  const previousFields = fields(sharedBefore, timezone);
+  const currentFields = fields(sharedAfter, updatedTimezone);
+  const previous = summary(previousFields);
+  const current = summary(currentFields);
+  if (!previous && !current) return [];
+  const change = { label: `Schedule: ${(sharedAfter ?? sharedBefore)!.title}`, before: previous, after: current };
+  if (!previousFields || !currentFields) return [change];
+
+  const scheduleFields = Object.fromEntries((Object.keys(currentFields) as ScheduleUpdateField[])
+    .filter((field) => previousFields[field] !== currentFields[field])
+    .map((field) => [field, currentFields[field]]));
+  return Object.keys(scheduleFields).length ? [{ ...change, scheduleFields }] : [];
 }
 
 export async function queueGuestEventUpdates(
@@ -120,5 +143,6 @@ export async function queueGuestEventUpdates(
       payload: { eventId: event.id, guestId: guest.id, eventName: event.name, changes },
     })));
   }
+  await queueWhatsAppEventUpdates(transaction, event, changes, outbox);
   return guests.length;
 }

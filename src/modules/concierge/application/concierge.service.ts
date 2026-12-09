@@ -61,7 +61,7 @@ export class ConciergeService {
   }
 
   async askGuest(
-    actor: GuestActor,
+    actor: Pick<GuestActor, 'guestId' | 'eventId'>,
     question: string,
     requestId: string,
     onEvent?: (event: ConciergeStreamEvent) => void,

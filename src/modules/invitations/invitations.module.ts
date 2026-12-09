@@ -10,6 +10,6 @@ import { EventsModule } from '../events/events.module';
   imports: [GuestAccessModule, EventsModule],
   controllers: [InvitationsController],
   providers: [InvitationsService, QrCodeService, CommunicationWorker],
-  exports: [CommunicationWorker],
+  exports: [CommunicationWorker, QrCodeService],
 })
 export class InvitationsModule {}

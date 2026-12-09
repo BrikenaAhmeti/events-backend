@@ -12,7 +12,7 @@ import { normalizeOrigin } from './common/security/origin';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(
-    AppModule, { bufferLogs: true, bodyParser: false },
+    AppModule, { bufferLogs: true, bodyParser: false, rawBody: true },
   );
   app.useBodyParser('json', { limit: '4mb' });
   app.useBodyParser('urlencoded', { limit: '4mb', extended: true });

@@ -1,4 +1,4 @@
-import { type MiddlewareConsumer, Module, type NestModule } from '@nestjs/common';
+import { type MiddlewareConsumer, Module, type NestModule, RequestMethod } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { CqrsModule } from '@nestjs/cqrs';
@@ -20,6 +20,8 @@ import { GuestAccessModule } from './modules/guest-access/guest-access.module';
 import { GuestsModule } from './modules/guests/guests.module';
 import { HealthModule } from './modules/health/health.module';
 import { InvitationsModule } from './modules/invitations/invitations.module';
+import { WHATSAPP_WEBHOOK_PATH } from './modules/whatsapp/whatsapp-webhook.controller';
+import { WhatsAppModule } from './modules/whatsapp/whatsapp.module';
 import { MembershipsModule } from './modules/memberships/memberships.module';
 import { DatabaseModule } from './infrastructure/database/database.module';
 import { EmailModule } from './infrastructure/email/email.module';
@@ -36,11 +38,17 @@ import { WebsocketModule } from './infrastructure/websocket/websocket.module';
     ConfigModule.forRoot({ isGlobal: true, validate: validateEnvironment }),
     LoggerModule.forRoot({
       pinoHttp: {
+        serializers: {
+          req: (request: { url?: string; query?: unknown }) => request.url?.startsWith(`/api/v1/${WHATSAPP_WEBHOOK_PATH}`)
+            ? { ...request, url: request.url.split('?')[0], query: undefined }
+            : request,
+        },
         redact: {
           paths: [
             'req.headers.authorization',
             'req.headers.cookie',
             'req.headers.x-csrf-token',
+            'req.headers.x-hub-signature-256',
             'req.body.password',
             'req.body.currentPassword',
             'req.body.newPassword',
@@ -70,6 +78,7 @@ import { WebsocketModule } from './infrastructure/websocket/websocket.module';
     GuestAccessModule,
     ConciergeModule,
     InvitationsModule,
+    WhatsAppModule,
     WebsocketModule,
     HealthModule,
   ],
@@ -83,6 +92,9 @@ import { WebsocketModule } from './infrastructure/websocket/websocket.module';
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(RequestContextMiddleware, CsrfMiddleware).forRoutes('*');
+    consumer.apply(RequestContextMiddleware).forRoutes('*');
+    consumer.apply(CsrfMiddleware)
+      .exclude({ path: WHATSAPP_WEBHOOK_PATH, method: RequestMethod.POST, version: '1' })
+      .forRoutes('*');
   }
 }

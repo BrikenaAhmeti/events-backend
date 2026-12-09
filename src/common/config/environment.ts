@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { internationalWhatsAppNumber } from '../whatsapp/whatsapp-number';
 
 const optionalUrl = z.string().url().or(z.literal('')).default('');
 
@@ -34,6 +35,17 @@ export const environmentSchema = z
       .transform((value) => value === 'true'),
     SMTP_USER: z.string().default(''),
     SMTP_PASSWORD: z.string().default(''),
+    WHATSAPP_MODE: z.enum(['off', 'test', 'live']).default('off'),
+    WHATSAPP_GRAPH_API_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v27.0'),
+    WHATSAPP_BUSINESS_ACCOUNT_ID: z.string().trim().default(''),
+    WHATSAPP_PHONE_NUMBER_ID: z.string().trim().default(''),
+    WHATSAPP_ACCESS_TOKEN: z.string().trim().default(''),
+    WHATSAPP_APP_SECRET: z.string().trim().default(''),
+    WHATSAPP_VERIFY_TOKEN: z.string().trim().default(''),
+    WHATSAPP_TEST_RECIPIENTS: z.string().trim().default(''),
+    WHATSAPP_INVITATION_TEMPLATE: z.string().regex(/^[a-z0-9_]+$/).default('feliam_event_invitation_v1'),
+    WHATSAPP_UPDATE_TEMPLATE: z.string().regex(/^[a-z0-9_]+$/).default('feliam_event_update_v1'),
+    WHATSAPP_TEMPLATE_LANGUAGE: z.string().regex(/^[a-z]{2,3}(_[A-Z]{2})?$/).default('en_US'),
     COOKIE_SECRET: z.string().min(32).default('development-only-secret-change-me-now'),
     COOKIE_DOMAIN: z.string().default(''),
     COOKIE_SAME_SITE: z.enum(['lax', 'none', 'strict']).default('lax'),
@@ -41,6 +53,26 @@ export const environmentSchema = z
     CRON_SECRET: z.string().default(''),
   })
   .superRefine((environment, context) => {
+    if (environment.WHATSAPP_MODE !== 'off') {
+      const requirements = {
+        WHATSAPP_BUSINESS_ACCOUNT_ID: /^\d+$/.test(environment.WHATSAPP_BUSINESS_ACCOUNT_ID),
+        WHATSAPP_PHONE_NUMBER_ID: /^\d+$/.test(environment.WHATSAPP_PHONE_NUMBER_ID),
+        WHATSAPP_ACCESS_TOKEN: Boolean(environment.WHATSAPP_ACCESS_TOKEN),
+        WHATSAPP_APP_SECRET: Boolean(environment.WHATSAPP_APP_SECRET),
+        WHATSAPP_VERIFY_TOKEN: environment.WHATSAPP_VERIFY_TOKEN.length >= 32,
+        DATA_ENCRYPTION_KEY: Boolean(environment.DATA_ENCRYPTION_KEY),
+        PUBLIC_APP_URL: /^https:\/\//i.test(environment.PUBLIC_APP_URL),
+      };
+      for (const [field, valid] of Object.entries(requirements)) {
+        if (!valid) context.addIssue({ code: 'custom', path: [field], message: 'Required for WhatsApp messaging' });
+      }
+      if (environment.WHATSAPP_MODE === 'test' &&
+        !environment.WHATSAPP_TEST_RECIPIENTS.split(',').every(internationalWhatsAppNumber))
+        context.addIssue({
+          code: 'custom', path: ['WHATSAPP_TEST_RECIPIENTS'],
+          message: 'List the approved test recipients in international format, separated by commas',
+        });
+    }
     if (environment.NODE_ENV !== 'production') return;
     const required = [
       'DATABASE_URL',
@@ -66,5 +98,19 @@ export const environmentSchema = z
 
 export type Environment = z.infer<typeof environmentSchema>;
 
-export const validateEnvironment = (value: Record<string, unknown>): Environment =>
-  environmentSchema.parse(value);
+const whatsappCredentialFields = [
+  'BUSINESS_ACCOUNT_ID', 'PHONE_NUMBER_ID', 'ACCESS_TOKEN', 'APP_SECRET', 'VERIFY_TOKEN',
+] as const;
+
+export function validateEnvironment(value: Record<string, unknown>): Environment {
+  const mode = value.WHATSAPP_MODE;
+  const hasSeparateSenders = whatsappCredentialFields.some((field) =>
+    value[`WHATSAPP_TEST_${field}`] || value[`WHATSAPP_LIVE_${field}`],
+  );
+  if (!hasSeparateSenders || (mode !== 'test' && mode !== 'live')) return environmentSchema.parse(value);
+
+  const selected = Object.fromEntries(whatsappCredentialFields.map((field) => [
+    `WHATSAPP_${field}`, value[`WHATSAPP_${mode.toUpperCase()}_${field}`],
+  ]));
+  return environmentSchema.parse({ ...value, ...selected });
+}

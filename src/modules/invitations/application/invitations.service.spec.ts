@@ -1,4 +1,4 @@
-import type { ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
 import type { Environment } from '../../../common/config/environment';
 import type { AuthenticatedActor } from '../../../common/types/request.types';
 import type { PrismaService } from '../../../infrastructure/database/prisma.service';
@@ -28,7 +28,7 @@ describe('InvitationsService', () => {
       invitation: { findMany: vi.fn().mockResolvedValue([]) },
     } as unknown as PrismaService;
     const service = new InvitationsService(prisma, authorization, {} as OutboxService,
-      {} as QrCodeService, {} as ConfigService<Environment, true>, new GuestAccessWindowService(),
+      {} as QrCodeService, new ConfigService<Environment, true>({ WHATSAPP_MODE: 'off' }), new GuestAccessWindowService(),
       new EventMutationPolicyService(authorization, new EventLifecycleService()));
 
     await expect(service.list(actor, event.id)).resolves.toMatchObject({ items: [] });

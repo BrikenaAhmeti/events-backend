@@ -1,6 +1,7 @@
 import type { DocumentProcessingWorker } from '../../modules/documents/application/document-processing.worker';
 import type { EventPublicationWorker } from '../../modules/events/application/event-publication.worker';
 import type { CommunicationWorker } from '../../modules/invitations/application/communication.worker';
+import type { WhatsAppWorker } from '../../modules/whatsapp/whatsapp.worker';
 import type { OutboxService } from './outbox.service';
 import { ServerlessJobRunner } from './serverless-job-runner.service';
 
@@ -26,7 +27,9 @@ describe('ServerlessJobRunner', () => {
     const publications = {
       tick: publicationTick,
     } as unknown as EventPublicationWorker;
-    const runner = new ServerlessJobRunner(outbox, communications, documents, publications);
+    const whatsappTick = vi.fn().mockResolvedValue(false);
+    const whatsapp = { tick: whatsappTick } as unknown as WhatsAppWorker;
+    const runner = new ServerlessJobRunner(outbox, communications, documents, publications, whatsapp);
 
     runner.schedule();
 
@@ -36,5 +39,6 @@ describe('ServerlessJobRunner', () => {
     expect(communicationTick).toHaveBeenCalledTimes(2);
     expect(documentTick).toHaveBeenCalledTimes(2);
     expect(publicationTick).toHaveBeenCalledTimes(2);
+    expect(whatsappTick).toHaveBeenCalledTimes(2);
   });
 });

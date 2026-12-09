@@ -5,6 +5,8 @@ import { CurrentActor, CurrentRequestId } from '../../../common/decorators/curre
 import type { AuthenticatedActor } from '../../../common/types/request.types';
 import { InvitationsService } from '../application/invitations.service';
 
+const invitationRecipients = z.object({ guestIds: z.array(z.uuid()).min(1).max(5_000).optional() });
+
 @ApiTags('Invitations')
 @Controller('events/:eventId/invitations')
 export class InvitationsController {
@@ -27,8 +29,19 @@ export class InvitationsController {
     @Param('eventId') eventId: string,
     @Body() body: unknown,
   ) {
-    const input = z.object({ guestIds: z.array(z.uuid()).min(1).max(5_000).optional() }).parse(body ?? {});
+    const input = invitationRecipients.parse(body ?? {});
     return this.invitations.send(actor, requestId, eventId, input.guestIds);
+  }
+
+  @Post('whatsapp')
+  sendWhatsApp(
+    @CurrentActor() actor: AuthenticatedActor,
+    @CurrentRequestId() requestId: string,
+    @Param('eventId') eventId: string,
+    @Body() body: unknown,
+  ) {
+    const input = invitationRecipients.parse(body ?? {});
+    return this.invitations.sendWhatsApp(actor, requestId, eventId, input.guestIds);
   }
 
   @Post('guests/:guestId/resend')

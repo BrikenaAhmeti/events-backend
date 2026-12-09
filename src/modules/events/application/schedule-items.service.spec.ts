@@ -16,6 +16,7 @@ describe('ScheduleItemsService', () => {
     const transaction = {
       scheduleItem: { update: vi.fn().mockResolvedValue({ ...existing, location: 'Terrace' }), delete: vi.fn() },
       guest: { findMany: vi.fn().mockResolvedValue([{ id: 'guest-a' }]) }, auditLog: { create: vi.fn() },
+      whatsAppDelivery: { findMany: vi.fn().mockResolvedValue([]) },
     };
     const createMany = vi.fn();
     const service = new ScheduleItemsService({

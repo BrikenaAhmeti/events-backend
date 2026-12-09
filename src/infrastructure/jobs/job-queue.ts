@@ -26,10 +26,11 @@ export class JobQueue {
     });
   }
 
-  async claim(type: string, workerId: string): Promise<BackgroundJob | null> {
+  async claim(type: string, workerId: string, payload?: Prisma.BackgroundJobWhereInput['payload']): Promise<BackgroundJob | null> {
     const candidate = await this.prisma.backgroundJob.findFirst({
       where: {
         type,
+        payload,
         OR: [
           { status: 'PENDING', availableAt: { lte: new Date() } },
           { status: 'RUNNING', lockedAt: { lt: new Date(Date.now() - 5 * 60 * 1000) } },

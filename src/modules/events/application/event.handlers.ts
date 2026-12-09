@@ -4,10 +4,13 @@ import {
   type IQueryHandler,
   QueryHandler,
 } from '@nestjs/cqrs';
+import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import type { Environment } from '../../../common/config/environment';
 import { ApplicationError } from '../../../common/errors/application.error';
 import { FieldEncryptionService } from '../../../common/security/field-encryption.service';
+import { whatsappSender } from '../../../common/whatsapp/whatsapp-settings';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { OutboxService } from '../../../infrastructure/jobs/outbox.service';
 import { AuthorizationService } from '../../memberships/application/authorization.service';
@@ -15,6 +18,7 @@ import { Permission } from '../../memberships/domain/permission';
 import { validChatGuests } from '../../guests/application/guest.contracts';
 import { GuestAccessWindowService } from '../../guest-access/application/guest-access-window.service';
 import { queueGuestInvitations } from '../../invitations/application/queue-guest-invitations';
+import { queueWhatsAppEventUpdates } from '../../whatsapp/whatsapp-jobs';
 import { EventCompletenessService } from '../domain/event-completeness.service';
 import { EventLifecycleService } from '../domain/event-lifecycle.service';
 import { EventMutationPolicyService } from '../domain/event-mutation-policy.service';
@@ -401,6 +405,7 @@ export class PublishEventHandler implements ICommandHandler<PublishEventCommand>
     private readonly outbox: OutboxService,
     private readonly policy: EventMutationPolicyService,
     private readonly accessWindow: GuestAccessWindowService,
+    private readonly config: ConfigService<Environment, true>,
   ) {}
 
   async execute({ actor, eventId, requestId, sendInvitations }: PublishEventCommand) {
@@ -423,7 +428,7 @@ export class PublishEventHandler implements ICommandHandler<PublishEventCommand>
       });
       const invitationsQueued = sendInvitations
         ? await queueGuestInvitations(
-          transaction, published, this.accessWindow.closesAt(published), this.outbox,
+          transaction, published, this.accessWindow.closesAt(published), this.outbox, undefined, whatsappSender(this.config),
         ) : 0;
       await this.outbox.create(transaction, {
         type: 'EVENT_PUBLISHED',
@@ -454,6 +459,7 @@ export class CancelEventHandler implements ICommandHandler<CancelEventCommand> {
   constructor(
     private readonly prisma: PrismaService,
     private readonly policy: EventMutationPolicyService,
+    private readonly outbox: OutboxService,
   ) {}
 
   async execute({ actor, eventId, requestId }: CancelEventCommand) {
@@ -465,6 +471,10 @@ export class CancelEventHandler implements ICommandHandler<CancelEventCommand> {
         where: { id: eventId },
         data: { status: 'CANCELLED' },
       });
+      if (event.status === 'PUBLISHED') await queueWhatsAppEventUpdates(
+        transaction, event, [{ label: 'Event status', before: 'Scheduled', after: 'Cancelled' }],
+        this.outbox, true,
+      );
       await transaction.invitation.updateMany({
         where: { eventId, status: { notIn: ['REVOKED', 'FAILED'] } },
         data: { status: 'REVOKED', revokedAt: new Date(), tokenEncrypted: null },

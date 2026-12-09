@@ -80,4 +80,42 @@ describe('environment validation', () => {
       COOKIE_SAME_SITE: 'none',
     });
   });
+
+  const whatsappEnvironment = {
+    PUBLIC_APP_URL: 'https://app.example.com',
+    DATA_ENCRYPTION_KEY: 'data-encryption-key',
+    WHATSAPP_TEST_BUSINESS_ACCOUNT_ID: '111',
+    WHATSAPP_TEST_PHONE_NUMBER_ID: '222',
+    WHATSAPP_TEST_ACCESS_TOKEN: 'sandbox-token',
+    WHATSAPP_TEST_APP_SECRET: 'sandbox-app-secret',
+    WHATSAPP_TEST_VERIFY_TOKEN: 'sandbox-verification-token-at-least-32-characters',
+    WHATSAPP_TEST_RECIPIENTS: '+15550000001,+15550000002',
+    WHATSAPP_LIVE_BUSINESS_ACCOUNT_ID: '333',
+    WHATSAPP_LIVE_PHONE_NUMBER_ID: '444',
+    WHATSAPP_LIVE_ACCESS_TOKEN: 'production-token',
+    WHATSAPP_LIVE_APP_SECRET: 'production-app-secret',
+    WHATSAPP_LIVE_VERIFY_TOKEN: 'production-verification-token-at-least-32-characters',
+  };
+
+  it.each([
+    ['test', '111', '222', 'sandbox'],
+    ['live', '333', '444', 'production'],
+  ])('loads the complete %s sender selected by the mode', (mode, accountId, phoneId, prefix) => {
+    expect(validateEnvironment({ ...whatsappEnvironment, WHATSAPP_MODE: mode })).toMatchObject({
+      WHATSAPP_BUSINESS_ACCOUNT_ID: accountId,
+      WHATSAPP_PHONE_NUMBER_ID: phoneId,
+      WHATSAPP_ACCESS_TOKEN: `${prefix}-token`,
+      WHATSAPP_APP_SECRET: `${prefix}-app-secret`,
+      WHATSAPP_VERIFY_TOKEN: `${prefix}-verification-token-at-least-32-characters`,
+    });
+  });
+
+  it('requires the active sender credentials when both environments are configured', () => {
+    expect(() => validateEnvironment({
+      ...whatsappEnvironment,
+      WHATSAPP_MODE: 'live',
+      WHATSAPP_LIVE_ACCESS_TOKEN: '',
+      WHATSAPP_ACCESS_TOKEN: 'old-token',
+    })).toThrow(/WHATSAPP_ACCESS_TOKEN/);
+  });
 });

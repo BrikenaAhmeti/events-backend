@@ -13,5 +13,6 @@ import { EventSetupAnalysisService } from './application/event-setup-analysis.se
   imports: [CqrsModule, KnowledgeModule, GuestAccessModule, DocumentsModule, EventsModule],
   controllers: [ConciergeController],
   providers: [ConciergeService, OrganizerExtractionService, EventSetupAnalysisService],
+  exports: [ConciergeService],
 })
 export class ConciergeModule {}

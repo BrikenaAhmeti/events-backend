@@ -1,3 +1,5 @@
+import { ConfigService } from '@nestjs/config';
+import type { Environment } from '../../../common/config/environment';
 import type { PrismaService } from '../../../infrastructure/database/prisma.service';
 import type { OutboxService } from '../../../infrastructure/jobs/outbox.service';
 import type { AuthenticatedActor } from '../../../common/types/request.types';
@@ -333,6 +335,7 @@ describe('CreateEventDraftHandler', () => {
 });
 
 describe('PublishEventHandler', () => {
+  const config = new ConfigService<Environment, true>({ WHATSAPP_MODE: 'off' });
   const policy = new EventMutationPolicyService(
     new AuthorizationService(),
     new EventLifecycleService(),
@@ -351,6 +354,7 @@ describe('PublishEventHandler', () => {
       { create: vi.fn() } as unknown as OutboxService,
       policy,
       new GuestAccessWindowService(),
+      config,
     );
 
     await expect(
@@ -380,6 +384,7 @@ describe('PublishEventHandler', () => {
       outbox as unknown as OutboxService,
       policy,
       new GuestAccessWindowService(),
+      config,
     );
 
     await expect(
@@ -410,7 +415,7 @@ describe('PublishEventHandler', () => {
       $transaction: vi.fn((work: (transaction: typeof databaseTransaction) => unknown) => work(databaseTransaction)),
     } as unknown as PrismaService;
     const outbox = { create: vi.fn().mockResolvedValue({ id: 'outbox-a' }), createMany: vi.fn() };
-    const handler = new PublishEventHandler(prisma, new EventCompletenessService(), outbox as unknown as OutboxService, policy, new GuestAccessWindowService());
+    const handler = new PublishEventHandler(prisma, new EventCompletenessService(), outbox as unknown as OutboxService, policy, new GuestAccessWindowService(), config);
     await expect(handler.execute(new PublishEventCommand(actor, 'request-a', 'event-a', false)))
       .resolves.toMatchObject({ status: 'PUBLISHED', invitationsQueued: 0 });
     expect(databaseTransaction.guest.findMany).not.toHaveBeenCalled();
@@ -425,6 +430,7 @@ describe('UpdateEventDetailsHandler', () => {
     const transaction = {
       event: { update: vi.fn().mockResolvedValue(finalized) },
       guest: { findMany: vi.fn().mockResolvedValue([{ id: 'guest-a' }, { id: 'guest-b' }]) },
+      whatsAppDelivery: { findMany: vi.fn().mockResolvedValue([]) },
       auditLog: { create: vi.fn() },
     };
     const createMany = vi.fn();
@@ -505,6 +511,7 @@ describe('UpdateEventDetailsHandler', () => {
         upsert: upsertFact,
       },
       guest: { findMany: vi.fn().mockResolvedValue([{ id: 'guest-a' }]) },
+      whatsAppDelivery: { findMany: vi.fn().mockResolvedValue([]) },
       auditLog: { create: vi.fn().mockResolvedValue({ id: 'audit-a' }) },
     };
     const prisma = {

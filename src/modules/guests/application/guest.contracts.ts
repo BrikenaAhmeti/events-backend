@@ -1,6 +1,7 @@
 import { z } from 'zod';
+import { internationalWhatsAppNumber } from '../../../common/whatsapp/whatsapp-number';
 
-export const guestSchema = z.object({
+const guestDetailsSchema = z.object({
   fullName: z.string().trim().min(2).max(200),
   email: z.email().transform((value) => value.trim().toLowerCase()),
   firstName: z.string().trim().max(100).optional(),
@@ -8,6 +9,7 @@ export const guestSchema = z.object({
   company: z.string().trim().max(200).optional(),
   jobTitle: z.string().trim().max(200).optional(),
   phone: z.string().trim().max(80).optional(),
+  whatsappOptIn: z.boolean().optional(),
   guestGroup: z.string().trim().max(100).optional(),
   notes: z.string().trim().max(5_000).optional(),
   dietaryInformation: z.string().trim().max(2_000).optional(),
@@ -21,9 +23,14 @@ export const guestSchema = z.object({
     .optional(),
 });
 
+export const guestSchema = guestDetailsSchema.refine(
+  ({ whatsappOptIn, phone }) => !whatsappOptIn || Boolean(internationalWhatsAppNumber(phone)),
+  { path: ['phone'], message: 'Enter a WhatsApp number with its international country code.' },
+);
+
 export const importGuestsSchema = z.object({ rows: z.array(guestSchema).min(1).max(5_000) });
 
-export const chatGuestSchema = guestSchema.pick({
+export const chatGuestSchema = guestDetailsSchema.pick({
   fullName: true,
   email: true,
   company: true,
@@ -55,7 +62,7 @@ export function validChatGuests(candidates: Array<unknown> = []) {
   return { guests: [...guests.values()], missingEmails };
 }
 
-export const updateGuestSchema = guestSchema
+export const updateGuestSchema = guestDetailsSchema
   .partial()
   .refine((value) => Object.keys(value).length > 0);
 
