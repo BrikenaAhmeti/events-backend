@@ -106,7 +106,7 @@ Generate local previews and `.eml` files without sending anything with `pnpm exe
 
 ## WhatsApp guest messaging
 
-Guest invitations can also go to WhatsApp when the guest has agreed to receive messages from Feliam. Record consent and an international phone number on the guest form or enter `Yes` in the `WhatsApp opt-in` column of a guest import. The Guest access page also has **Send existing invitations on WhatsApp** for guests who opted in after their invitations were created. WhatsApp invitations link to the event page, where guests confirm their name and email to open the web concierge. Guests can also reply directly in WhatsApp. They can reply `STOP` to unsubscribe or `HELP` for the event team’s contact information.
+Use the **WhatsApp number** field in the guest form or the **WhatsApp number** column in a guest import for numbers guests provided to receive Feliam’s WhatsApp invitations and event updates. Include the international country code. The Guest access page also has **Send existing invitations on WhatsApp** for guests who provided their WhatsApp number after their invitations were created. WhatsApp invitations link to the event page, where guests confirm their name and email to open the web concierge. Guests can reply directly in WhatsApp, send `STOP` to unsubscribe or send `HELP` for the event team’s contact information.
 
 ### Test and live setup
 

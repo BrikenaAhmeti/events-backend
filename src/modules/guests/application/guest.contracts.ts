@@ -9,6 +9,10 @@ const guestDetailsSchema = z.object({
   company: z.string().trim().max(200).optional(),
   jobTitle: z.string().trim().max(200).optional(),
   phone: z.string().trim().max(80).optional(),
+  whatsappNumber: z.string().trim().max(80).refine(
+    (value) => !value || Boolean(internationalWhatsAppNumber(value)),
+    'Enter a WhatsApp number with its international country code.',
+  ).optional(),
   whatsappOptIn: z.boolean().optional(),
   guestGroup: z.string().trim().max(100).optional(),
   notes: z.string().trim().max(5_000).optional(),
@@ -24,7 +28,8 @@ const guestDetailsSchema = z.object({
 });
 
 export const guestSchema = guestDetailsSchema.refine(
-  ({ whatsappOptIn, phone }) => !whatsappOptIn || Boolean(internationalWhatsAppNumber(phone)),
+  ({ whatsappNumber, whatsappOptIn, phone }) =>
+    whatsappNumber !== undefined || !whatsappOptIn || Boolean(internationalWhatsAppNumber(phone)),
   { path: ['phone'], message: 'Enter a WhatsApp number with its international country code.' },
 );
 

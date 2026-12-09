@@ -93,6 +93,47 @@ describe('GuestsService', () => {
     expect(findFirst).toHaveBeenCalledWith({ where: { id: 'guest-b', eventId: 'event-a' } });
   });
 
+  it('normalizes a WhatsApp number provided when adding a guest', async () => {
+    const event = { id: 'event-a', clientId: 'client-a', createdByUserId: actor.userId, status: 'READY', startAt: null, endAt: null };
+    const create = vi.fn().mockResolvedValue({ id: 'guest-a' });
+    const service = new GuestsService({
+      event: { findUnique: vi.fn().mockResolvedValue(event) },
+      guest: { create }, auditLog: { create: vi.fn() },
+    } as unknown as PrismaService, new AuthorizationService(), { encrypt: vi.fn() } as unknown as FieldEncryptionService,
+    new EventMutationPolicyService(new AuthorizationService(), new EventLifecycleService()));
+
+    await service.add(actor, 'request-a', event.id, {
+      fullName: 'Avery Stone', email: 'avery@example.test', whatsappNumber: '+30 690 000 0000',
+    });
+    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      phone: '+30 690 000 0000', whatsappNumber: '306900000000',
+    }) });
+  });
+
+  it('preserves an unsubscribe during other edits and registers an explicitly entered number', async () => {
+    const event = { id: 'event-a', clientId: 'client-a', createdByUserId: actor.userId, status: 'READY', startAt: null, endAt: null };
+    const guest = { id: 'guest-a', phone: '+30 690 000 0000', whatsappNumber: null, metadata: {} };
+    const update = vi.fn().mockResolvedValue(guest);
+    const transaction = { guest: { update }, auditLog: { create: vi.fn() } };
+    const service = new GuestsService({
+      event: { findUnique: vi.fn().mockResolvedValue(event) },
+      guest: { findFirst: vi.fn().mockResolvedValue(guest) },
+      $transaction: (work: (value: typeof transaction) => unknown) => work(transaction),
+    } as unknown as PrismaService, new AuthorizationService(), {} as FieldEncryptionService,
+    new EventMutationPolicyService(new AuthorizationService(), new EventLifecycleService()));
+
+    await service.update(actor, 'request-a', event.id, guest.id, { fullName: 'Avery Rivers' });
+    expect(update).toHaveBeenLastCalledWith({
+      where: { id: guest.id, eventId: event.id },
+      data: expect.objectContaining({ whatsappNumber: undefined }),
+    });
+    await service.update(actor, 'request-b', event.id, guest.id, { whatsappNumber: guest.phone });
+    expect(update).toHaveBeenLastCalledWith({
+      where: { id: guest.id, eventId: event.id, whatsappNumber: null },
+      data: expect.objectContaining({ whatsappNumber: '306900000000' }),
+    });
+  });
+
   it('deletes only a guest belonging to the event and records the deletion', async () => {
     const event = { id: 'event-a', clientId: 'client-a', createdByUserId: actor.userId, status: 'READY', startAt: null, endAt: null };
     const remove = vi.fn().mockResolvedValue({ id: 'guest-a' });

@@ -40,6 +40,18 @@ describe('GuestImportService', () => {
     expect(preview.validRows[0]).toMatchObject({ seatNumber: 'B12', hotelRoom: '406' });
   });
 
+  it('imports numbers provided for WhatsApp and validates their country codes', async () => {
+    const preview = await service.preview(csv([
+      'Name,Email,Phone,WhatsApp number',
+      'Avery Stone,avery@example.test,020 7555 0101,+44 7700 900123',
+      'Morgan Reed,morgan@example.test,+44 7700 900124,',
+      'Casey Rivers,casey@example.test,,07700 900125',
+    ].join('\n')));
+    expect(preview.validRows[0]).toMatchObject({ phone: '020 7555 0101', whatsappNumber: '+44 7700 900123' });
+    expect(preview.validRows[1]?.whatsappNumber).toBeUndefined();
+    expect(preview.invalidRows[0]?.errors).toContain('Enter a WhatsApp number with its international country code.');
+  });
+
   it('detects duplicate and invalid rows before confirmation', async () => {
     const preview = await service.preview(
       csv(

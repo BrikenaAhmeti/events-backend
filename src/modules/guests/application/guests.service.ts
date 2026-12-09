@@ -97,6 +97,9 @@ export class GuestsService {
       company: guest.company,
       jobTitle: guest.jobTitle,
       phone: guest.phone,
+      whatsappNumber: guest.whatsappNumber && (
+        internationalWhatsAppNumber(guest.phone) === guest.whatsappNumber ? guest.phone : `+${guest.whatsappNumber}`
+      ),
       whatsappOptIn: Boolean(guest.whatsappNumber),
       guestGroup: guest.guestGroup,
       notes: this.encryption.decrypt(guest.notesEncrypted),
@@ -163,20 +166,29 @@ export class GuestsService {
     const event = await this.authorizeEvent(actor, eventId, Permission.GUEST_MANAGE);
     const existing = await this.prisma.guest.findFirst({ where: { id: guestId, eventId } });
     if (!existing) throw new ApplicationError(404, 'GUEST_NOT_FOUND', 'Guest not found.');
-    const updatedPhone = internationalWhatsAppNumber(input.phone ?? existing.phone);
-    if (input.whatsappOptIn && !updatedPhone)
-      throw new ApplicationError(400, 'INVALID_WHATSAPP_NUMBER', 'Enter a WhatsApp number with its international country code.');
-    const whatsappNumber = input.whatsappOptIn ? updatedPhone
-      : input.whatsappOptIn === false || (input.phone !== undefined &&
-        updatedPhone !== internationalWhatsAppNumber(existing.phone)) ? null : undefined;
+    const phoneIsWhatsAppNumber = existing.whatsappNumber !== null &&
+      internationalWhatsAppNumber(existing.phone) === existing.whatsappNumber;
+    const phone = input.phone ?? (!existing.phone || phoneIsWhatsAppNumber ? input.whatsappNumber || undefined : undefined);
+    let whatsappNumber: string | null | undefined;
+    if (input.whatsappNumber !== undefined) {
+      whatsappNumber = internationalWhatsAppNumber(input.whatsappNumber);
+    } else if (input.whatsappOptIn) {
+      whatsappNumber = internationalWhatsAppNumber(phone ?? existing.phone);
+      if (!whatsappNumber)
+        throw new ApplicationError(400, 'INVALID_WHATSAPP_NUMBER', 'Enter a WhatsApp number with its international country code.');
+    } else if (input.whatsappOptIn === false || (input.phone !== undefined && phoneIsWhatsAppNumber &&
+      internationalWhatsAppNumber(input.phone) !== existing.whatsappNumber)) {
+      whatsappNumber = null;
+    }
     try {
       const guest = await this.prisma.$transaction(async (transaction) => {
         const updated = await transaction.guest.update({
           where: {
             id: guestId, eventId,
-            ...(input.phone !== undefined || input.whatsappOptIn ? { phone: existing.phone } : {}),
+            ...(phone !== undefined || input.whatsappOptIn ? { phone: existing.phone } : {}),
+            ...(whatsappNumber !== undefined ? { whatsappNumber: existing.whatsappNumber } : {}),
           },
-          data: { ...this.toUpdateData(input, existing.metadata), whatsappNumber },
+          data: { ...this.toUpdateData(input, existing.metadata), phone, whatsappNumber },
         });
         await transaction.auditLog.create({
           data: {
@@ -246,8 +258,9 @@ export class GuestsService {
       normalizedEmail: input.email.toLowerCase(),
       company: input.company,
       jobTitle: input.jobTitle,
-      phone: input.phone,
-      ...(input.whatsappOptIn ? { whatsappNumber: internationalWhatsAppNumber(input.phone) } : {}),
+      phone: input.phone || input.whatsappNumber || undefined,
+      whatsappNumber: input.whatsappNumber !== undefined ? internationalWhatsAppNumber(input.whatsappNumber)
+        : input.whatsappOptIn ? internationalWhatsAppNumber(input.phone) : undefined,
       guestGroup: input.guestGroup,
       notesEncrypted: this.encryption.encrypt(input.notes),
       dietaryEncrypted: this.encryption.encrypt(input.dietaryInformation),
@@ -274,7 +287,6 @@ export class GuestsService {
       normalizedEmail: input.email?.toLowerCase(),
       company: input.company,
       jobTitle: input.jobTitle,
-      phone: input.phone,
       guestGroup: input.guestGroup,
       notesEncrypted: input.notes === undefined ? undefined : this.encryption.encrypt(input.notes),
       dietaryEncrypted:
