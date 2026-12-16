@@ -1,6 +1,6 @@
 import { type CanActivate, type ExecutionContext, Injectable } from '@nestjs/common';
 import { ApplicationError } from '../../../common/errors/application.error';
-import { GUEST_SESSION_COOKIE } from '../../../common/security/cookie.constants';
+import { guestToken } from '../../../common/security/cookie.constants';
 import { TokenService } from '../../../common/security/token.service';
 import type { RequestContext } from '../../../common/types/request.types';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
@@ -16,8 +16,8 @@ export class GuestSessionGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<RequestContext>();
-    const raw = request.cookies?.[GUEST_SESSION_COOKIE] as string | undefined;
     const eventId = String(request.params.eventId ?? '');
+    const raw = guestToken(request.cookies, eventId);
     if (!raw || !eventId)
       throw new ApplicationError(401, 'GUEST_SESSION_REQUIRED', 'Guest access is required.');
     const session = await this.prisma.guestSession.findFirst({

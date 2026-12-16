@@ -18,13 +18,14 @@ import {
   acceptedWhatsAppStatuses, WHATSAPP_EVENT_UPDATE, WHATSAPP_INVITATION, WHATSAPP_REPLY,
   type WhatsAppInvitationJob, type WhatsAppReplyJob, type WhatsAppUpdateJob,
 } from './whatsapp-jobs';
-import { chatCommand, eventLabel, namedEvent, normalizedText, notices, verifyGuest } from './whatsapp-chat';
+import { chatCommand, eventLabel, eventSelection, notices, replyParts } from './whatsapp-chat';
 import { whatsappText } from './whatsapp-text';
 import { invitationTemplateBody, updateTemplateBody } from './whatsapp-templates';
 
-type PendingChat = { language: string; choices?: string[]; verifyEventId?: string; question?: string };
+type PendingChat = { language: string; choices?: string[]; selected?: string[]; sharedEventId?: string; question?: string };
 const replyWindowMs = 24 * 60 * 60 * 1000;
 const sharedReply = 'WHATSAPP_VERIFIED_SHARED_REPLY';
+const continuation = 'WHATSAPP_REPLY_PART';
 const templateRetryMs = 15 * 60_000;
 const templateWaitMs = 24 * 60 * 60_000;
 
@@ -172,14 +173,18 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
       id: job.id, kind: WHATSAPP_REPLY, senderId: sender.id, recipient, invitationId: null as string | null,
     };
     const respond = async (body: string) => {
-      if (Date.now() - message.timestamp >= replyWindowMs) return;
-      await this.deliver(delivery, () => this.cloud.sendReply(delivery, {
-        body: whatsappText(body).slice(0, 4096), messageId: message.messageId,
-        userId: message.from === recipient ? undefined : message.userId,
-      }));
+      for (const [index, part] of replyParts(whatsappText(body)).entries()) {
+        if (Date.now() - message.timestamp >= replyWindowMs) return;
+        const current = index ? { ...delivery, id: randomUUID(), kind: continuation } : delivery;
+        await this.deliver(current, () => this.cloud.sendReply(current, {
+          body: part, messageId: message.messageId,
+          userId: message.from === recipient ? undefined : message.userId,
+        }));
+      }
     };
     const command = chatCommand(text);
-    let language = messageLanguage(text) ?? 'en';
+    const detected = messageLanguage(text);
+    let language = detected ?? 'en';
     const notice = (key: keyof typeof notices) => this.concierge.guestNotice(language, notices[key]);
     if (command === 'stop') {
       const result = await this.prisma.guest.updateMany({
@@ -208,14 +213,14 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
       where: { whatsappNumber: recipient, event: activeEvent(), invitations: { some: matchingInvitation } },
       orderBy: [{ event: { startAt: 'asc' } }, { eventId: 'asc' }],
       select: {
-        id: true, eventId: true, fullName: true, normalizedEmail: true,
-        event: { select: { id: true, name: true, startAt: true, timezone: true, organizerEmail: true } },
+        id: true, eventId: true,
+        event: { select: { id: true, name: true, startAt: true, timezone: true, venue: true, organizerEmail: true } },
         invitations: { where: matchingInvitation, orderBy: { createdAt: 'desc' }, select: { id: true } },
       },
     });
     const [quote, last] = await Promise.all([
       message.quotedId ? this.prisma.whatsAppDelivery.findFirst({
-        where: { ...identity, messageId: message.quotedId }, select: { id: true, invitationId: true },
+        where: { ...identity, messageId: message.quotedId }, select: { id: true, invitationId: true, kind: true },
       }) : null,
       this.prisma.whatsAppDelivery.findFirst({
         where: { ...identity, kind: { in: [WHATSAPP_REPLY, sharedReply, WHATSAPP_INVITATION] },
@@ -224,106 +229,135 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
       }),
     ]);
     const support = this.config.get('EMAIL_REPLY_TO', { infer: true });
-    const inactive = async () => respond(`${await notice('inactive')}\n${support}`);
-    if (!guests.length) {
-      if ((quote || last) && await this.prisma.guest.count({ where: { whatsappNumber: recipient } })) await inactive();
-      return;
-    }
-
     const previous = last?.kind !== WHATSAPP_INVITATION ? last : null;
-    const pending = previous && !previous.invitationId && (!quote || quote.id === previous.id)
-      ? await this.pendingChat(previous.id) : undefined;
+    const pending = previous && !previous.invitationId ? await this.pendingChat(previous.id) : undefined;
     const options = [...new Map(guests.map(({ event }) => [event.id, event])).values()];
-    const numbered = Boolean(pending?.choices) && /^\d{1,3}[.)]?$/.test(text);
-    const named = namedEvent(text, options);
-    const selection = numbered || (named && normalizedText(text) === normalizedText(named.name));
-    const identityReply = /^[^@\n]{1,200},?\s+[^\s,]+@[^\s,]+$/.test(text) || Boolean(pending?.verifyEventId && text.includes('@'));
-    if (pending && (selection || identityReply)) language = pending.language;
-
-    const guestFor = (id: string | null | undefined) =>
-      guests.find(guest => guest.invitations.some(invitation => invitation.id === id));
-    const quoted = guestFor(quote?.invitationId);
-    if (quote?.invitationId && !quoted) return inactive();
-    const recent = guestFor(previous?.invitationId);
-    const chosenId = numbered ? pending?.choices?.[parseInt(text, 10) - 1] : undefined;
-    const selectedId = quoted?.eventId ?? named?.id ?? chosenId ?? pending?.verifyEventId ??
-      (pending?.choices || message.quotedId ? undefined : recent?.eventId);
-    const event = options.find(option => option.id === selectedId)
-      ?? (!selectedId && options.length === 1 && !numbered ? options[0] : undefined);
-
-    // Snapshot the order shown to this guest so a new or revoked invitation
-    // cannot silently change what a number selects. Keep the question encrypted.
+    const choice = eventSelection(text, options, pending?.choices);
+    if (pending && (choice?.choiceOnly || !detected)) language = pending.language;
     const remember = async (state: PendingChat) => {
       await this.prisma.backgroundJob.update({
         where: { id: job.id }, data: { payload: { ...message, pending: state } },
       });
     };
-    const question = command || selection || text.includes('@') || pending?.verifyEventId
-      ? undefined : message.encryptedText;
-    if (!event || command === 'events') {
-      const choices = options.slice(0, 20);
-      await remember({ language, choices: choices.map(({ id }) => id),
-        question: command === 'events' ? undefined : question ?? pending?.question });
-      const list = choices.map((option, index) => `${index + 1}. ${eventLabel(option)}`).join('\n');
-      await respond(`${await notice('choose')}\n\n${list}`);
+    const offerChoices = async (question?: string) => {
+      await remember({ language, choices: options.map(({ id }) => id), question });
+      const list = options.map((option, index) => `${index + 1}. ${eventLabel(option)}`).join('\n');
+      return `${await notice(options.length === 1 ? 'switch' : 'choose')}\n\n${list}`;
+    };
+    // A historical delivery can explain a closed chat, never grant access.
+    // The 24-hour outbound reply window starts with the new inbound message.
+    const inactive = async (invitationId?: string | null, eventId?: string) => {
+      const sent = await this.prisma.whatsAppDelivery.findFirst({
+        where: {
+          ...identity, kind: WHATSAPP_INVITATION, invitationId: invitationId ?? undefined,
+          invitation: { is: { eventId, type: 'PERSONALIZED', guest: { is: { whatsappNumber: recipient } } } },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { invitation: { select: {
+          id: true, event: { select: { status: true, startAt: true, endAt: true, organizerEmail: true } },
+        } } },
+      });
+      if (!sent?.invitation) return;
+      const { event, id } = sent.invitation;
+      const state = this.access.state(event);
+      const reason = state === 'ENDED' ? 'ended' : state === 'CANCELLED' ? 'cancelled' : 'inactive';
+      if (!options.length) delivery.invitationId = id;
+      const contact = reason === 'inactive' ? support : event.organizerEmail || support;
+      const closing = [await notice(reason), contact].filter(Boolean).join('\n');
+      await respond(options.length ? closing + '\n\n' + await offerChoices() : closing);
+    };
+
+    if (!guests.length) {
+      if (!quote?.invitationId && choice?.ids.length === 1) return inactive(undefined, choice.ids[0]);
+      return inactive(quote?.invitationId ?? last?.invitationId);
+    }
+    const guestFor = (id: string | null | undefined) =>
+      guests.find(guest => guest.invitations.some(invitation => invitation.id === id));
+    const quoted = guestFor(quote?.invitationId);
+    if (quote?.invitationId && !quoted) return inactive(quote.invitationId);
+    const recent = guestFor(previous?.invitationId);
+    if (!quoted && !choice && !command && previous?.invitationId && !recent)
+      return inactive(previous.invitationId);
+    const selectedIds = quoted ? [quoted.eventId] : choice?.ids ??
+      (pending?.choices ? undefined : pending?.selected ?? (recent ? [recent.eventId] : undefined)) ??
+      (options.length === 1 ? [options[0].id] : []);
+    const selected = selectedIds.flatMap(id => options.filter(option => option.id === id));
+    if (selectedIds.length === 1 && !selected.length && command !== 'events')
+      return inactive(undefined, selectedIds[0]);
+    const question = command || choice?.choiceOnly || text.includes('@') ? undefined : message.encryptedText;
+    if (command === 'events' || !selected.length || selected.length !== selectedIds.length) {
+      // Prompt again if any selection has closed, instead of silently assigning
+      // a different event to the same number or forwarding a private question.
+      await respond(await offerChoices(command === 'events' ? undefined : question ?? pending?.question));
       return;
     }
 
-    const contact = event.organizerEmail || support;
-    const candidates = guests.filter(guest => guest.eventId === event.id);
-    const sharing = await this.prisma.guest.count({ where: { eventId: event.id, whatsappNumber: recipient } }) > 1;
-    let guest = quoted ?? candidates[0];
-    let resume = selection && pending?.choices && !quoted ? pending.question : undefined;
-    if (sharing) {
-      // A reply from before this number was shared is not evidence that
-      // a specific guest has passed the name and email check.
-      const verifying = pending?.verifyEventId === event.id;
+    const resuming = (choice?.choiceOnly && pending?.choices && !quoted) ||
+      (command === 'start' && quoted && (pending?.sharedEventId === quoted.eventId || pending?.choices?.includes(quoted.eventId)));
+    const original = resuming && pending?.question ? this.encryption.decrypt(pending.question) : null;
+    if (original && pending) language = pending.language;
+    const multiple = selected.length > 1;
+    // Treat a response to an old identity prompt as a greeting. Never forward
+    // registration details to the model or use them to select another person.
+    const greeting = !original && (command === 'start' || choice?.choiceOnly || /^[^@\n]{1,200},?\s*[^\s,]+@[^\s,]+$/.test(text));
+    const targets = selected.map(event => {
+      const candidates = guests.filter(guest => guest.eventId === event.id);
+      const shared = candidates.length > 1;
+      // Only a signed reply to a sent, personal invitation can disambiguate
+      // a shared phone. Unsent guest records never trigger a second check.
+      const invitationReply = quoted && quote?.kind === WHATSAPP_INVITATION ? quoted : undefined;
       const returning = previous?.kind === sharedReply && recent?.eventId === event.id &&
-        (!quoted || quoted.id === recent.id);
-      if (verifying || !returning || text.includes('@')) {
-        if (text.includes('@')) this.rateLimits.assert(`whatsapp-verify:${sender.id}:${recipient}`, 8, 15 * 60_000);
-        const confirmed = verifyGuest(text, candidates);
-        if (!confirmed) {
-          await remember({ language, verifyEventId: event.id, question: resume ?? pending?.question ?? question });
-          const prompt = await notice(verifying || text.includes('@') ? 'retry' : 'verify');
-          await respond(`${event.name}\n\n${prompt}\n\n${contact}`);
-          return;
-        }
-        guest = confirmed;
-        resume = verifying ? pending.question : undefined;
-      } else {
-        guest = recent;
-      }
-      delivery.kind = sharedReply;
-    }
-    const invitationId = quoted?.id === guest.id ? quote?.invitationId : guest.invitations[0]?.id;
-    if (!invitationId) return;
-    delivery.invitationId = invitationId;
-    const original = resume ? this.encryption.decrypt(resume) : null;
-    let body: string;
-    if (command === 'help') {
-      body = `${await notice('help')}\n${contact}`;
-    } else if (!original && (command === 'start' || selection || identityReply || (sharing && text.includes('@')))) {
-      body = `${event.name}\n\n${await notice('welcome')}`;
+        (!quoted || quoted.id === recent.id) ? recent : undefined;
+      const guest = shared ? invitationReply ?? returning : candidates[0];
+      const invitationId = quoted && quoted.id === guest?.id ? quote?.invitationId : guest?.invitations[0]?.id;
+      return { event, shared, guest, invitationId };
+    });
+    const first = targets[0];
+    if (multiple) {
+      await remember({ language, selected: selectedIds });
+    } else if (!first.guest || !first.invitationId) {
+      await remember({ language, sharedEventId: first.event.id, question: question ?? pending?.question });
+      await respond(`${first.event.name}\n\n${await notice('shared')}`);
+      return;
     } else {
+      delivery.invitationId = first.invitationId;
+      if (first.shared) delivery.kind = sharedReply;
+    }
+
+    const answer = async ({ event, guest, invitationId }: typeof first) => {
+      if (!guest || !invitationId) return notice('shared');
+      const contact = event.organizerEmail || support;
+      if (command === 'help') return `${await notice('help')}\n${contact}`;
+      if (greeting) return multiple ? '' : `${event.name}\n\n${await notice('welcome')}`;
+      // Never combine event data, guest identities or histories in one model call.
       const result = await this.concierge.askGuest(
-        { guestId: guest.id, eventId: event.id, whatsapp: true }, original ?? text, job.id,
+        { guestId: guest.id, eventId: event.id, whatsapp: true }, original ?? text, multiple ? randomUUID() : job.id,
       ).catch((error: unknown) => {
         this.log(error, job.id);
         return null;
       });
-      body = result?.message.content ?? `${await this.concierge.guestNotice(language, unavailableNotice)}\n${contact}`;
-    }
-    const stillEligible = await this.prisma.guest.count({
-      where: {
-        id: guest.id, whatsappNumber: recipient, event: {
-          ...activeEvent(),
-          ...(!sharing && { guests: { none: { id: { not: guest.id }, whatsappNumber: recipient } } }),
-        },
-        invitations: { some: { ...matchingInvitation, id: invitationId, expiresAt: { gt: new Date() } } },
-      },
+      return result?.message.content ?? `${await this.concierge.guestNotice(language, unavailableNotice)}\n${contact}`;
+    };
+    const answers: string[] = [];
+    for (let offset = 0; offset < targets.length; offset += 4)
+      answers.push(...await Promise.all(targets.slice(offset, offset + 4).map(answer)));
+    const intro = multiple && greeting ? await notice('selected') : '';
+    // Revalidate the entire set after the slowest answer. A new invitation,
+    // cancellation, opt-out or expiry must never leak a different guest's answer.
+    const valid = { ...matchingInvitation, expiresAt: { gt: new Date() } };
+    const fresh = await this.prisma.guest.findMany({
+      where: { eventId: { in: selectedIds }, whatsappNumber: recipient, event: activeEvent(), invitations: { some: valid } },
+      select: { id: true, eventId: true, invitations: { where: valid, select: { id: true } } },
     });
-    if (stillEligible) await respond(body);
+    const sections = targets.flatMap(({ event, guest, invitationId, shared }, index) => {
+      const current = fresh.filter(candidate => candidate.eventId === event.id);
+      if (!current.length || (!shared && current.length !== 1)) return [];
+      if (guest && !current.some(candidate => candidate.id === guest.id &&
+        candidate.invitations.some(invitation => invitation.id === invitationId))) return [];
+      return [multiple ? [eventLabel(event), answers[index]].filter(Boolean).join('\n') : answers[index]];
+    });
+    if (sections.length) await respond([intro, ...sections].filter(Boolean).join('\n\n'));
+    else if (!multiple) await inactive(first.invitationId);
   }
 
   private async pendingChat(id: string) {

@@ -24,6 +24,32 @@ const createService = (invitation: unknown) => {
 };
 
 describe('GuestAccessService invitation security', () => {
+  it('shows only other open chats with a matching browser session and the same guest email', async () => {
+    const tokens = new TokenService();
+    const event = {
+      id: 'a', name: 'Forum', organizerName: 'Host', status: 'PUBLISHED',
+      startAt: new Date(), endAt: new Date(Date.now() + 3_600_000),
+    };
+    const sessions = ['a', 'b', 'c', 'd', 'e'].map(id => ({
+      guestId: 'guest-' + id, tokenHash: tokens.hash('token-' + id),
+      event: { ...event, id, status: id === 'd' ? 'CANCELLED' : 'PUBLISHED' },
+      guest: { normalizedEmail: id === 'c' ? 'other@example.test' : 'guest@example.test' },
+    }));
+    const findMany = vi.fn().mockResolvedValue(sessions);
+    const service = new GuestAccessService({
+      event: { findFirst: vi.fn().mockResolvedValue(event) }, guestSession: { findMany },
+    } as unknown as PrismaService, tokens, new RateLimitService(), {} as ConfigService<Environment, true>,
+    new GuestAccessWindowService());
+    const result = await service.guestEvent('a', 'guest-a', {
+      event_guest_a: 'token-a', event_guest_b: 'token-b', event_guest_c: 'token-c',
+      event_guest_d: 'token-d', event_guest_e: 'invalid',
+    });
+    expect(result.otherEvents.map(e => e.id)).toEqual(['b']);
+    expect(JSON.stringify(result.otherEvents)).not.toMatch(/token|guestId|example.test/);
+    expect(findMany.mock.calls[0]?.[0]).toMatchObject({ where: { revokedAt: null,
+      expiresAt: { gt: expect.any(Date) as unknown } } });
+  });
+
   it('returns an event-scoped update summary without exposing audit actors or previous values', async () => {
     const createdAt = new Date();
     const event = {
@@ -137,7 +163,7 @@ describe('GuestAccessService invitation security', () => {
       guestId: invitation.guestId, eventId: event.id,
       tokenHash: new TokenService().hash(rawSession), expiresAt: invitation.expiresAt,
     } });
-    expect(cookie).toHaveBeenCalledWith(expect.any(String), rawSession,
+    expect(cookie).toHaveBeenCalledWith('event_guest_event-a', rawSession,
       expect.objectContaining({ httpOnly: true, secure: true, expires: invitation.expiresAt }));
   });
 
@@ -249,15 +275,15 @@ describe('GuestAccessService invitation security', () => {
       event: { findFirst: vi.fn().mockResolvedValue(event) }, guestSession: { findFirst },
     } as unknown as PrismaService, tokens, new RateLimitService(), {} as ConfigService<Environment, true>,
     new GuestAccessWindowService());
-    const result = await service.publicEvent(event.slug, token.raw);
+    const result = await service.publicEvent(event.slug, { 'event_guest_event-a': token.raw });
     expect(result.hasActiveSession).toBe(true);
     expect(JSON.stringify(result)).not.toContain('private-session');
     expect(findFirst.mock.calls[0]?.[0]).toMatchObject({
       where: { eventId: event.id, tokenHash: token.hash, revokedAt: null, expiresAt: { gt: expect.any(Date) as unknown } },
     });
-    expect((await service.publicEvent(event.slug, 'wrong-token')).hasActiveSession).toBe(false);
+    expect((await service.publicEvent(event.slug, { event_guest: 'wrong-token' })).hasActiveSession).toBe(false);
     event.endAt = new Date(Date.now() - 4 * 3_600_000);
-    expect((await service.publicEvent(event.slug, token.raw)).hasActiveSession).toBe(false);
+    expect((await service.publicEvent(event.slug, { 'event_guest_event-a': token.raw })).hasActiveSession).toBe(false);
     expect(findFirst).toHaveBeenCalledTimes(2);
   });
 

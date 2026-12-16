@@ -146,7 +146,7 @@ describe.skipIf(!databaseUrl)('WhatsApp guest delivery on a scratch database', (
       // The guest can open a particular invitation or start by typing a question.
       const latest = () => (deliveries.at(-1) as { text: { body: string } }).text.body;
       await sendInbound('Start chat', 'wamid.start', messageIdFor(1));
-      expect(latest()).toContain('Your invitation is verified');
+      expect(latest()).toContain('Welcome!');
       expect(latest()).not.toMatch(/https?:|\*|website|QR/);
       await sendInbound('Βοήθεια', 'wamid.help');
       expect(latest()).toContain('διοργανωτές');
@@ -166,7 +166,7 @@ describe.skipIf(!databaseUrl)('WhatsApp guest delivery on a scratch database', (
       const festivalQuote = messageIdFor(deliveries.length);
       const question = 'Πού είναι οι τουαλέτες στην Αποθήκη Δ;';
       await sendInbound(question, 'wamid.greek');
-      expect(latest()).toContain('Για ποια εκδήλωση');
+      expect(latest()).toContain('Για ποιες εκδηλώσεις');
       expect(latest()).toContain('1. Riverside Forum');
       expect(latest()).toContain('2. B Festival');
       expect(reply).toHaveBeenCalledTimes(1);
@@ -185,37 +185,91 @@ describe.skipIf(!databaseUrl)('WhatsApp guest delivery on a scratch database', (
       await sendInbound('I’m asking about the B Festival toilets?', 'wamid.named2');
       expect(reply.mock.calls.at(-1)?.[0]).toMatchObject({ eventName: second.name });
 
-      await prisma.guest.create({ data: {
+      await sendInbound('Where are both events?', 'wamid.both');
+      expect(latest()).toContain('Riverside Forum');
+      expect(latest()).toContain('B Festival');
+      expect(reply.mock.calls.slice(-2).map(call => (call[0] as { eventName: string }).eventName).sort())
+        .toEqual(['B Festival', 'Riverside Forum']);
+      const partner = await prisma.client.create({ data: { name: 'Partner', slug: 'partner-' + fixture } });
+      const extra: string[] = [];
+      for (const index of [3, 4, 5]) {
+        const upcoming = await prisma.event.create({ data: {
+          clientId: index === 5 ? partner.id : client.id, createdByUserId: user.id,
+          name: 'Conference ' + index, slug: 'event-' + index + '-' + fixture, category: 'conference',
+          status: 'PUBLISHED', organizerName: index === 5 ? 'Guest Events' : 'Avery Hart',
+          venue: 'Hall ' + index, timezone: 'Europe/Athens',
+          startAt: new Date(Date.now() + index * 86_400_000), endAt: new Date(Date.now() + index * 86_400_000 + 7_200_000),
+        } });
+        extra.push(upcoming.id);
+        await prisma.guest.create({ data: { eventId: upcoming.id, fullName: guest.fullName, email: guest.email,
+          normalizedEmail: guest.normalizedEmail, whatsappNumber: recipient } });
+        await invitations.send(actor, 'extra-' + index, upcoming.id);
+        await worker.tick();
+      }
+      const original = 'When do the doors open?';
+      await sendInbound(original, 'wamid.five');
+      expect(latest()).toContain('5. Conference 5');
+      const beforeMulti = reply.mock.calls.length;
+      await sendInbound('1, 3, 5', 'wamid.choose-three');
+      expect(reply).toHaveBeenCalledTimes(beforeMulti + 3);
+      expect(latest()).toContain('Conference 3');
+      expect(latest()).toContain('Conference 5');
+      expect(latest()).not.toMatch(/B Festival|Conference 4/);
+      for (const call of reply.mock.calls.slice(-3)) expect(call[0]).toMatchObject({ question: original });
+      await sendInbound('EVENTS', 'wamid.switch');
+      await sendInbound('ALL', 'wamid.all');
+      await sendInbound('Where is registration?', 'wamid.everywhere');
+      expect(reply).toHaveBeenCalledTimes(beforeMulti + 8);
+      for (const name of ['Riverside Forum', 'B Festival', 'Conference 3', 'Conference 4', 'Conference 5'])
+        expect(latest()).toContain(name);
+      await sendInbound('EVENTS', 'wamid.switch-again');
+      await prisma.event.updateMany({ where: { id: { in: extra } }, data: {
+        startAt: new Date(Date.now() - 8 * 3_600_000), endAt: new Date(Date.now() - 4 * 3_600_000),
+      } });
+      await sendInbound('3', 'wamid.closed-while-choosing');
+      expect(latest()).toContain('This event has ended');
+      expect(reply).toHaveBeenCalledTimes(beforeMulti + 8);
+      const other = await prisma.guest.create({ data: {
         eventId: second.id, fullName: 'Another Guest', email: 'second@example.test',
         normalizedEmail: 'second@example.test', whatsappNumber: recipient,
       } });
-      await sendInbound(question, 'wamid.shared', festivalQuote);
-      expect(latest()).toContain('ονοματεπώνυμό');
+      // A duplicate number on an uninvited guest must not block an invited one.
+      await sendInbound('Where is B Festival?', 'wamid.duplicate');
+      expect(latest()).toBe(answer);
+      await invitations.send(actor, 'request-shared', second.id, [other.id]);
+      await worker.tick();
+      await sendInbound('Where is B Festival?', 'wamid.shared');
+      expect(latest()).toContain('Start chat');
+      expect(latest()).not.toMatch(/full name|email|https?:/i);
       const callsBeforeVerification = reply.mock.calls.length;
-      await sendInbound('Somebody Else, casey@example.test', 'wamid.mismatch');
-      expect(latest()).toContain('Δεν μπόρεσα');
-      expect(reply).toHaveBeenCalledTimes(callsBeforeVerification);
+      await sendInbound('Start chat', 'wamid.select-invitation', festivalQuote);
+      expect(reply.mock.calls.at(-1)?.[0]).toMatchObject({ question: 'Where is B Festival?' });
+      expect(latest()).toBe(answer);
       reply.mockResolvedValueOnce({ answer: 'Δίπλα στην είσοδο.' });
-      await sendInbound('Casey Rivers, casey@example.test', 'wamid.match');
+      await sendInbound(question, 'wamid.match');
       expect(latest()).toBe('Δίπλα στην είσοδο.');
       expect(reply.mock.calls.at(-1)?.[0]).toMatchObject({ question, responseLanguage: 'Greek' });
       expect(JSON.stringify(reply.mock.calls)).not.toContain('casey@example.test');
-      const chat = await concierge.historyGuest({ guestId: secondGuest.id, eventId: second.id, sessionId: 'test' });
-      expect(JSON.stringify(chat.messages)).not.toContain('casey@example.test');
+      const chat = await concierge.historyGuest({ guestId: other.id, eventId: second.id, sessionId: 'test' });
+      expect(chat.messages).toHaveLength(0);
+      await prisma.invitation.updateMany({ where: { guestId: other.id }, data: { revokedAt: new Date() } });
       await prisma.invitation.updateMany({ where: { guestId: secondGuest.id }, data: { revokedAt: new Date() } });
       await sendInbound('Start chat', 'wamid.revoked', festivalQuote);
       expect(latest()).toContain('couldn’t find an active invitation');
-      expect(reply).toHaveBeenCalledTimes(callsBeforeVerification + 1);
+      expect(reply).toHaveBeenCalledTimes(callsBeforeVerification + 2);
 
       await prisma.event.update({ where: { id: event.id }, data: {
         startAt: new Date(Date.now() - 6 * 3_600_000), endAt: new Date(Date.now() - 4 * 3_600_000 + 30_000),
       } });
       await sendInbound('Start chat', 'wamid.before-cutoff', messageIdFor(1));
-      expect(latest()).toContain('Your invitation is verified');
+      expect(latest()).toContain('Welcome!');
       await prisma.event.update({ where: { id: event.id }, data: { endAt: new Date(Date.now() - 4 * 3_600_000) } });
       await sendInbound('Where is the forum?', 'wamid.cutoff', messageIdFor(1));
-      expect(latest()).toContain('couldn’t find an active invitation');
-      expect(reply).toHaveBeenCalledTimes(callsBeforeVerification + 1);
+      expect(latest()).toContain('This event has ended');
+      expect(latest()).not.toMatch(/full name|registration email|https?:/i);
+      await sendInbound('Πού είναι η είσοδος;', 'wamid.closed-no-quote');
+      expect(latest()).toContain('Η εκδήλωση ολοκληρώθηκε');
+      expect(reply).toHaveBeenCalledTimes(callsBeforeVerification + 2);
       await prisma.event.update({ where: { id: event.id }, data: { startAt: event.startAt, endAt: newEnd } });
       const cancellation = new CancelEventHandler(prisma, policy, outbox);
       await cancellation.execute(new CancelEventCommand(actor, 'request-4', event.id));
@@ -223,6 +277,8 @@ describe.skipIf(!databaseUrl)('WhatsApp guest delivery on a scratch database', (
       await expect(worker.tick()).resolves.toBe(true);
       expect(JSON.stringify(deliveries.at(-1))).toContain('The event has been cancelled.');
       expect(JSON.stringify(deliveries[2])).not.toMatch(/button|https?:/);
+      await sendInbound('Where is the forum?', 'wamid.cancelled', messageIdFor(1));
+      expect(latest()).toContain('This event has been cancelled');
       await sendInbound('STOP', 'wamid.stop');
       expect(await prisma.guest.findUnique({ where: { id: guest.id }, select: { whatsappNumber: true } }))
         .toEqual({ whatsappNumber: null });

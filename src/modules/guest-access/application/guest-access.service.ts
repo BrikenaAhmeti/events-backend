@@ -4,7 +4,7 @@ import type { CookieOptions, Response } from 'express';
 import { z } from 'zod';
 import type { Environment } from '../../../common/config/environment';
 import { ApplicationError } from '../../../common/errors/application.error';
-import { GUEST_SESSION_COOKIE } from '../../../common/security/cookie.constants';
+import { GUEST_SESSION_COOKIE, guestCookieName, guestToken, type GuestCookies } from '../../../common/security/cookie.constants';
 import { RateLimitService } from '../../../common/security/rate-limit.service';
 import { TokenService } from '../../../common/security/token.service';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
@@ -37,7 +37,7 @@ export class GuestAccessService {
     private readonly accessWindow: GuestAccessWindowService,
   ) {}
 
-  async publicEvent(slug: string, sessionToken?: string) {
+  async publicEvent(slug: string, cookies?: GuestCookies) {
     const event = await this.prisma.event.findFirst({
       where: { slug, status: { in: ['PUBLISHED', 'CANCELLED'] } },
       select: {
@@ -56,6 +56,7 @@ export class GuestAccessService {
     });
     if (!event) throw new ApplicationError(404, 'EVENT_NOT_FOUND', 'This event is not available.');
     const accessState = this.accessWindow.state(event);
+    const sessionToken = guestToken(cookies, event.id);
     const session = accessState === 'ACTIVE' && sessionToken
       ? await this.prisma.guestSession.findFirst({
         where: {
@@ -134,7 +135,7 @@ export class GuestAccessService {
     return { eventId: invitation.event.id, eventSlug: invitation.event.slug };
   }
 
-  async guestEvent(eventId: string, guestId: string) {
+  async guestEvent(eventId: string, guestId: string, cookies?: GuestCookies) {
     const event = await this.prisma.event.findFirst({
       where: { id: eventId, guests: { some: { id: guestId } } },
       relationLoadStrategy: 'join',
@@ -177,7 +178,36 @@ export class GuestAccessService {
       throw new ApplicationError(403, 'GUEST_ACCESS_DENIED', 'Guest access is not valid.');
     this.accessWindow.assertActive(event);
     const { auditLogs, ...details } = event;
-    return { ...details, accessClosesAt: this.accessWindow.closesAt(event), latestUpdate: guestEventUpdateSummary(auditLogs?.[0]) };
+    const otherEvents = await this.otherGuestEvents(eventId, guestId, cookies);
+    return { ...details, otherEvents, accessClosesAt: this.accessWindow.closesAt(event), latestUpdate: guestEventUpdateSummary(auditLogs?.[0]) };
+  }
+
+  private async otherGuestEvents(eventId: string, guestId: string, cookies?: GuestCookies) {
+    // A shared email or organizer alone never authorizes another event.
+    // Each listed chat needs its own valid session in this browser.
+    const hashes = Object.entries(cookies ?? {}).flatMap(([name, token]) =>
+      (name === GUEST_SESSION_COOKIE || name.startsWith(GUEST_SESSION_COOKIE + '_')) && typeof token === 'string'
+        ? [this.tokens.hash(token)] : []);
+    if (hashes.length < 2) return [];
+    const sessions = await this.prisma.guestSession.findMany({
+      where: { tokenHash: { in: hashes }, revokedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { event: { startAt: 'asc' } },
+      select: {
+        tokenHash: true, guestId: true, guest: { select: { normalizedEmail: true } },
+        event: { select: {
+          id: true, name: true, startAt: true, endAt: true, timezone: true, status: true, venue: true, organizerName: true,
+        } },
+      },
+    });
+    const current = sessions.find(session => session.event.id === eventId && session.guestId === guestId);
+    if (!current) return [];
+    return sessions.flatMap(({ event, guest, tokenHash }) => {
+      const token = guestToken(cookies, event.id);
+      if (!token || this.tokens.hash(token) !== tokenHash || event.id === eventId ||
+        guest.normalizedEmail !== current.guest.normalizedEmail || this.accessWindow.state(event) !== 'ACTIVE') return [];
+      return [{ id: event.id, name: event.name, startAt: event.startAt, timezone: event.timezone,
+        venue: event.venue, organizerName: event.organizerName, accessClosesAt: this.accessWindow.closesAt(event) }];
+    });
   }
 
   async guestEventUpdates(eventId: string, guestId: string, after?: string) {
@@ -232,7 +262,7 @@ export class GuestAccessService {
     await this.prisma.guestSession.create({
       data: { guestId, eventId: event.id, tokenHash: token.hash, expiresAt },
     });
-    response.cookie(GUEST_SESSION_COOKIE, token.raw, {
+    response.cookie(guestCookieName(event.id), token.raw, {
       ...this.cookieOptions(),
       expires: expiresAt,
     });

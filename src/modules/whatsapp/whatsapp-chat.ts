@@ -1,26 +1,37 @@
 import type { GuestNotice } from '../concierge/application/guest-notices';
-import { guestNamesMatch } from '../guest-access/application/guest-names-match';
 
 export const notices = {
   welcome: {
-    en: 'Your invitation is verified. I’m Feliam, your event assistant. What would you like to know about the schedule, the venue or check-in?',
-    el: 'Η πρόσκλησή σας επιβεβαιώθηκε. Είμαι ο Feliam, ο ψηφιακός βοηθός της εκδήλωσης. Τι θα θέλατε να μάθετε για το πρόγραμμα, τον χώρο ή την είσοδο;',
+    en: 'Welcome! I’m Feliam, your event assistant. What would you like to know about the schedule, directions or check-in?',
+    el: 'Καλώς ήρθατε! Είμαι ο Feliam, ο ψηφιακός βοηθός της εκδήλωσης. Τι θα θέλατε να μάθετε για το πρόγραμμα, τις οδηγίες πρόσβασης ή την είσοδο;',
   },
   choose: {
-    en: 'Which event do you mean? Reply with its number or name. You can send EVENTS at any time to switch events.',
-    el: 'Για ποια εκδήλωση ενδιαφέρεστε; Στείλτε τον αριθμό ή το όνομά της. Για να αλλάξετε εκδήλωση, γράψτε «Εκδηλώσεις».',
+    en: 'Which events would you like to ask about? Reply with a name, one or more numbers (for example, 1, 2), or ALL. Send EVENTS any time to switch.',
+    el: 'Για ποιες εκδηλώσεις ενδιαφέρεστε; Στείλτε το όνομα μιας εκδήλωσης, έναν ή περισσότερους αριθμούς (π.χ. 1, 2) ή «Όλες». Για να αλλάξετε επιλογή, γράψτε «Εκδηλώσεις».',
   },
-  verify: {
-    en: 'This number is linked to more than one guest. To verify your invitation here, send your full name and registration email in one message, separated by a comma.',
-    el: 'Ο αριθμός αυτός αντιστοιχεί σε περισσότερους από έναν καλεσμένους. Για να επιβεβαιώσετε την πρόσκλησή σας εδώ, στείλτε το ονοματεπώνυμό σας και το email της εγγραφής σας σε ένα μήνυμα, χωρισμένα με κόμμα.',
+  switch: {
+    en: 'You have another active invitation. Reply with 1 to open this event.',
+    el: 'Έχετε άλλη μία ενεργή πρόσκληση. Στείλτε 1 για να ανοίξετε την εκδήλωση.',
   },
-  retry: {
-    en: 'I couldn’t verify those details. Please send your full name and registration email together, separated by a comma. For help, contact the event team.',
-    el: 'Δεν μπόρεσα να επιβεβαιώσω τα στοιχεία σας. Στείλτε το ονοματεπώνυμό σας και το email της εγγραφής σας χωρισμένα με κόμμα. Για βοήθεια, επικοινωνήστε με τους διοργανωτές.',
+  selected: {
+    en: 'What would you like to know? I’ll answer separately for each selected event. Send EVENTS to change your selection.',
+    el: 'Τι θα θέλατε να μάθετε; Θα απαντήσω ξεχωριστά για κάθε εκδήλωση που επιλέξατε. Για να αλλάξετε επιλογή, γράψτε «Εκδηλώσεις».',
+  },
+  shared: {
+    en: 'There are several invitations for this event on this number. Tap Start chat on your own invitation or reply to it here in WhatsApp.',
+    el: 'Στον αριθμό αυτό έχουν σταλεί περισσότερες από μία προσκλήσεις για την ίδια εκδήλωση. Πατήστε «Start chat» στη δική σας πρόσκληση ή απαντήστε σε αυτήν εδώ στο WhatsApp.',
+  },
+  ended: {
+    en: 'Thank you for getting in touch. This event has ended, and the guest chat is now closed. For further assistance, please contact the event team.',
+    el: 'Ευχαριστούμε για το μήνυμά σας. Η εκδήλωση ολοκληρώθηκε και η συνομιλία με τον ψηφιακό βοηθό έχει κλείσει. Για περισσότερες πληροφορίες, επικοινωνήστε με τους διοργανωτές.',
+  },
+  cancelled: {
+    en: 'This event has been cancelled. If you have any questions, please contact the event team.',
+    el: 'Η εκδήλωση έχει ακυρωθεί. Για τυχόν ερωτήσεις, επικοινωνήστε με τους διοργανωτές.',
   },
   inactive: {
-    en: 'I couldn’t find an active invitation for this chat. Access ends four hours after the event. If you’re still within that time, check that you’re using your registered WhatsApp number or contact the organizer.',
-    el: 'Δεν βρήκα ενεργή πρόσκληση για αυτή τη συνομιλία. Η πρόσβαση λήγει τέσσερις ώρες μετά το τέλος της εκδήλωσης. Αν δεν έχουν περάσει ακόμη τέσσερις ώρες, ελέγξτε αν χρησιμοποιείτε τον αριθμό WhatsApp που δηλώσατε κατά την εγγραφή σας ή επικοινωνήστε με τους διοργανωτές.',
+    en: 'I couldn’t find an active invitation for this chat. Please contact the event team for help.',
+    el: 'Δεν βρήκα ενεργή πρόσκληση για αυτή τη συνομιλία. Για βοήθεια, επικοινωνήστε με τους διοργανωτές.',
   },
   help: {
     en: 'Ask me about the schedule, directions or check-in here in WhatsApp. You can also contact the event team by email.',
@@ -48,32 +59,62 @@ export function chatCommand(text: string) {
   return null;
 }
 
-type EventOption = { id: string; name: string; startAt: Date | null; timezone: string | null };
+type EventOption = { id: string; name: string; startAt: Date | null; timezone: string | null; venue?: string | null };
 
 export function eventLabel(event: EventOption): string {
   const name = event.name.replace(/\s+/g, ' ').trim().slice(0, 130);
-  if (!event.startAt) return name;
+  const venue = event.venue?.replace(/\s+/g, ' ').trim();
+  const location = venue && venue.length <= 65 && !name.includes(venue) ? ' · ' + venue : '';
+  if (!event.startAt) return name + location;
   try {
     const date = event.startAt.toLocaleDateString('en-GB', {
-      timeZone: event.timezone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit',
+      timeZone: event.timezone || 'UTC', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
     });
-    return `${name} (${date})`;
+    return `${name} (${date})${location}`;
   } catch {
     return name;
   }
 }
 
-export function namedEvent(text: string, events: EventOption[]) {
-  const question = ` ${normalizedText(text)} `;
-  const matches = events.filter(event => {
-    const name = normalizedText(event.name);
-    return name && (name === question.trim() || (name.length > 2 && question.includes(` ${name} `)));
-  });
-  return matches.length === 1 ? matches[0] : null;
+// Numeric choices always refer to the snapshot the guest saw, even when an
+// invitation arrives or expires between messages. An empty selection is invalid.
+export function eventSelection(text: string, events: EventOption[], listed?: string[]) {
+  const normalized = normalizedText(text);
+  const ids = listed ?? events.map(event => event.id);
+  const all = /^(?:all|all events|all of them|both|both events|both of them|ολα|ολεσ|και τα δυο|και οι δυο|αμφοτερεσ|tous|toutes|todos|tutti|alle|te gjitha)$/.test(normalized);
+  const scope = /\b(all|both) (?:my |the )?events\b/i.exec(normalized);
+  if (all || scope) {
+    const both = /^(?:both|και τα δυο|και οι δυο|αμφοτερεσ)/.test(normalized) || scope?.[1] === 'both';
+    return { ids: both && ids.length !== 2 ? [] : ids, choiceOnly: all };
+  }
+  if (listed) {
+    const digits = text.trim().normalize('NFKC').replace(/[٠-٩۰-۹]/g, n => String(n.charCodeAt(0) & 15));
+    const parts = digits.replace(/[.)]$/, '').split(/(?:[,،、&+\s]+|\band\b|και)+/iu);
+    if (parts.every(part => /^\d+$/.test(part))) {
+      const selected = parts.map(part => listed[Number(part) - 1]);
+      return { ids: selected.every(Boolean) ? [...new Set(selected)] : [], choiceOnly: true };
+    }
+  }
+  const matches = events.map(event => ({ id: event.id, name: normalizedText(event.name) }))
+    .filter(({ name }) => name && (name === normalized || (name.length > 2 && (' ' + normalized + ' ').includes(' ' + name + ' '))));
+  if (!matches.length) return undefined;
+  const exact = matches.filter(m => m.name === normalized);
+  const unique = exact.length ? exact : matches.filter(m =>
+    !matches.some(other => other.name !== m.name && (' ' + other.name + ' ').includes(' ' + m.name + ' ')));
+  const ambiguous = new Set(unique.map(m => m.name)).size !== unique.length;
+  const rest = unique.reduce((value, m) => value.replace(' ' + m.name + ' ', ' '), ' ' + normalized + ' ').trim();
+  return { ids: ambiguous ? [] : unique.map(m => m.id), choiceOnly: !rest || /^(and|και|et|und|y|e)$/.test(rest) };
 }
 
-export function verifyGuest<T extends { normalizedEmail: string; fullName: string }>(text: string, guests: T[]) {
-  const match = /^(.{2,200}),\s*([^\s,]+@[^\s,]+)$/u.exec(text.trim());
-  if (!match) return undefined;
-  return guests.find(guest => guest.normalizedEmail === match[2].toLowerCase() && guestNamesMatch(match[1], guest.fullName));
+export function replyParts(body: string): string[] {
+  const parts = [];
+  while (body.length > 4096) {
+    const chunk = body.slice(0, 4096);
+    const cut = [chunk.lastIndexOf('\n\n'), chunk.lastIndexOf('\n'), chunk.lastIndexOf(' ')]
+      .find(index => index > 0) ?? (/[\uD800-\uDBFF]$/.test(chunk) ? 4095 : 4096);
+    parts.push(body.slice(0, cut).trimEnd());
+    body = body.slice(cut).trimStart();
+  }
+  if (body) parts.push(body);
+  return parts;
 }

@@ -290,7 +290,7 @@ export class OpenAiProvider extends AiProvider {
   async translateGuestNotice(text: string, language: string): Promise<string> {
     const response = await this.client().responses.create({
       model: this.config.get('OPENAI_MODEL', { infer: true }),
-      instructions: `Translate this short event assistant message into fluent, professional ${language}. Use natural phrasing and check the grammar, agreement and punctuation. Return only the translation as plain text without asterisks. Preserve the literal commands EVENTS, HELP and STOP, the name Feliam and any placeholders in braces. Do not add information.`,
+      instructions: `Translate this short event assistant message into fluent, professional ${language}. Use natural phrasing and check the grammar, agreement and punctuation. Return only the translation as plain text without asterisks. Preserve the literal commands ALL, EVENTS, HELP and STOP, the Start chat button label, the name Feliam and any placeholders in braces. Do not add information.`,
       input: text,
       max_output_tokens: 350,
     }, { signal: AbortSignal.timeout(8_000) });

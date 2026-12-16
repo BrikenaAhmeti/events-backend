@@ -108,7 +108,11 @@ Generate local previews and `.eml` files without sending anything with `pnpm exe
 
 Use the **WhatsApp number** field or import column for guests who have agreed to receive invitations and updates. Include the international country code. To send an existing invitation after adding a number, choose **Send existing invitations on WhatsApp** on the Guest access page.
 
-Guests can tap **Start chat** or ask a question directly in WhatsApp. Feliam checks the sender against active invitations delivered to that number. If several events match, guests can choose by name or number and Feliam resumes their question. If several guests share a number at one event, Feliam asks for the full name and registration email in one message, separated by a comma. Verification takes place in the chat. The web and email entry points work independently.
+Guests can tap **Start chat** or ask a question directly. Feliam checks the WhatsApp number against active personal invitations sent to that number. Guests do not enter their name or email in WhatsApp. If two guests have invitations to the same event on one number, each can tap **Start chat** on their own invitation.
+
+When a question could refer to several events, Feliam lists each event separately with the local date, time and venue when available. Guests can choose by name, send one or more numbers such as `1, 3` or send `ALL`. The original question is answered separately for each selection. The chat closes four hours after the event ends. Replies after the cutoff receive an automatic closing message. Cancelled events have a separate notice.
+
+On the web, each personal invitation opens its own session. Guests can switch between active events already verified in the same browser under the same registration email or ask about several at once.
 
 Send `EVENTS` to switch events, `HELP` for the organizer’s contact details or `STOP` to unsubscribe. Guests can change language by writing the next question in that language.
 
