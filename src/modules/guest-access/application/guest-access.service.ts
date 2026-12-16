@@ -8,6 +8,7 @@ import { GUEST_SESSION_COOKIE } from '../../../common/security/cookie.constants'
 import { RateLimitService } from '../../../common/security/rate-limit.service';
 import { TokenService } from '../../../common/security/token.service';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
+import { guestNamesMatch } from './guest-names-match';
 import { GuestAccessWindowService } from './guest-access-window.service';
 import { GUEST_EVENT_UPDATE_ACTION, guestEventUpdateSummary } from '../../../common/events/guest-event-update';
 
@@ -36,7 +37,7 @@ export class GuestAccessService {
     private readonly accessWindow: GuestAccessWindowService,
   ) {}
 
-  async publicEvent(slug: string) {
+  async publicEvent(slug: string, sessionToken?: string) {
     const event = await this.prisma.event.findFirst({
       where: { slug, status: { in: ['PUBLISHED', 'CANCELLED'] } },
       select: {
@@ -54,7 +55,16 @@ export class GuestAccessService {
       },
     });
     if (!event) throw new ApplicationError(404, 'EVENT_NOT_FOUND', 'This event is not available.');
-    return { ...event, accessState: this.accessWindow.state(event) };
+    const accessState = this.accessWindow.state(event);
+    const session = accessState === 'ACTIVE' && sessionToken
+      ? await this.prisma.guestSession.findFirst({
+        where: {
+          eventId: event.id, tokenHash: this.tokens.hash(sessionToken), revokedAt: null, expiresAt: { gt: new Date() },
+        },
+        select: { id: true },
+      })
+      : null;
+    return { ...event, accessState, hasActiveSession: Boolean(session) };
   }
 
   async publicEventLink(eventId: string) {
@@ -78,7 +88,7 @@ export class GuestAccessService {
     const guest = await this.prisma.guest.findUnique({
       where: { eventId_normalizedEmail: { eventId: event.id, normalizedEmail: input.email } },
     });
-    if (!guest || !this.namesMatch(input.fullName, guest.fullName)) throw this.notOnList();
+    if (!guest || !guestNamesMatch(input.fullName, guest.fullName)) throw this.notOnList();
     await this.createSession(guest.id, event, response);
     return { eventId: event.id, eventSlug: event.slug };
   }
@@ -86,7 +96,7 @@ export class GuestAccessService {
   async invitationPreview(body: unknown, ip: string | undefined) {
     this.rateLimits.assert(`invitation-preview:${ip ?? 'unknown'}`, 30, 15 * 60 * 1000);
     const { token } = invitationTokenSchema.parse(body);
-    const invitation = await this.invitationForToken(token, true);
+    const invitation = await this.invitationForToken(token);
     if (!invitation) throw this.invalidInvitation();
     return {
       event: {
@@ -241,21 +251,6 @@ export class GuestAccessService {
     };
   }
 
-  private namesMatch(supplied: string, expected: string): boolean {
-    const normalize = (value: string) =>
-      value
-        .toLowerCase()
-        .normalize('NFKD')
-        .replace(/\p{M}/gu, '')
-        .replace(/[^\p{L}\p{N}\s]/gu, '')
-        .split(/\s+/)
-        .filter(Boolean)
-        .sort()
-        .join(' ');
-    const suppliedName = normalize(supplied);
-    return Boolean(suppliedName) && suppliedName === normalize(expected);
-  }
-
   private notOnList(): ApplicationError {
     return new ApplicationError(
       403,
@@ -272,7 +267,7 @@ export class GuestAccessService {
     );
   }
 
-  private async invitationForToken(token: string, preview = false) {
+  private async invitationForToken(token: string) {
     const invitation = await this.prisma.invitation.findUnique({
       where: { tokenHash: this.tokens.hash(token) },
       include: {
@@ -294,22 +289,13 @@ export class GuestAccessService {
         },
       },
     });
-    if (!invitation?.guestId || !invitation.expiresAt ||
+    if (!invitation?.guestId || !invitation.expiresAt || invitation.revokedAt ||
       !['SENT', 'ACCEPTED'].includes(invitation.status)) return null;
-    if (preview) {
-      if (invitation.status === 'REVOKED' || invitation.revokedAt) return null;
-      if (
-        invitation.expiresAt <= new Date() &&
-        this.accessWindow.state(invitation.event) !== 'ENDED'
-      )
-        return null;
-    } else if (
-      invitation.status === 'REVOKED' ||
-      invitation.revokedAt ||
-      invitation.expiresAt <= new Date()
-    ) {
-      return null;
-    }
+    // When the event window itself has closed, let assertActive report
+    // EVENT_ENDED. A separately expired invitation remains invalid.
+    if (invitation.expiresAt <= new Date() &&
+      (invitation.expiresAt < this.accessWindow.closesAt(invitation.event) ||
+        this.accessWindow.state(invitation.event) !== 'ENDED')) return null;
     return invitation;
   }
 }

@@ -106,74 +106,57 @@ Generate local previews and `.eml` files without sending anything with `pnpm exe
 
 ## WhatsApp guest messaging
 
-Use the **WhatsApp number** field in the guest form or the **WhatsApp number** column in a guest import for numbers guests provided to receive Feliam’s WhatsApp invitations and event updates. Include the international country code. The Guest access page also has **Send existing invitations on WhatsApp** for guests who provided their WhatsApp number after their invitations were created. WhatsApp invitations link to the event page, where guests confirm their name and email to open the web concierge. Guests can reply directly in WhatsApp, send `STOP` to unsubscribe or send `HELP` for the event team’s contact information.
+Use the **WhatsApp number** field or import column for guests who have agreed to receive invitations and updates. Include the international country code. To send an existing invitation after adding a number, choose **Send existing invitations on WhatsApp** on the Guest access page.
+
+Guests can tap **Start chat** or ask a question directly in WhatsApp. Feliam checks the sender against active invitations delivered to that number. If several events match, guests can choose by name or number and Feliam resumes their question. If several guests share a number at one event, Feliam asks for the full name and registration email in one message, separated by a comma. Verification takes place in the chat. The web and email entry points work independently.
+
+Send `EVENTS` to switch events, `HELP` for the organizer’s contact details or `STOP` to unsubscribe. Guests can change language by writing the next question in that language.
 
 ### Test and live setup
 
-1. Apply the database migration to the intended environment and use an HTTPS frontend for `PUBLIC_APP_URL`.
-2. In the Meta WhatsApp API setup panel, identify the messaging account and sender phone-number ID. Set the five variables under `WHATSAPP_TEST_` or `WHATSAPP_LIVE_` in `.env.example` for each sender. Select the sender with `WHATSAPP_MODE=test` or `WHATSAPP_MODE=live`. Environment changes in Vercel take effect on a new deployment. [Meta App Dashboard](https://developers.facebook.com/apps) · [Vercel environment variables](https://vercel.com/docs/environment-variables/managing-environment-variables)
-3. Use the test token from API Setup for a smoke test and a credential with `whatsapp_business_messaging` for the live sender. In test mode, set `WHATSAPP_TEST_RECIPIENTS` to the international numbers approved for the test sender in Meta, separated by commas. The test mode also restricts messages to these numbers in the backend.
-4. Use the app secret for each sender’s Meta app and a random verification token of at least 32 characters. Set the app’s callback URL to `https://<backend-host>/api/v1/webhooks/whatsapp`, verify it with the matching token and subscribe the intended messaging account to the app’s `messages` webhook.
-5. Select the approved templates on the sending account. Use the frontend host of that environment in each template’s button URL. The names and language must match the environment variables. For a first test-sender delivery, Meta provides the `hello_world` template in API Setup. [Meta Cloud API setup](https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started) · [Meta template approval](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview)
-
-With the approved templates in a test account, publish a sample event, invite an opted-in test guest, scan the QR or open the button link, reply with an event question, then change the venue and check the update. The live sender uses the same flow. The application defaults to `WHATSAPP_MODE=off`.
+1. Apply the database migrations. Configure the five `WHATSAPP_TEST_` values in `.env.example` for the Feliam test sender. Set `WHATSAPP_MODE=test` and restrict `WHATSAPP_TEST_RECIPIENTS` to comma-separated international numbers approved in Meta. The default mode is `off`.
+2. In the [Meta App Dashboard](https://developers.facebook.com/apps), use the sender’s app secret and a matching webhook verification token of at least 32 characters. Verify `https://<backend-host>/api/v1/webhooks/whatsapp` and subscribe the intended messaging account to `messages`.
+3. Prepare both templates below on each Feliam account and check [template approval](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview) before sending. Use `en_US`, positional variables and the footer **Reply STOP to unsubscribe.** Both templates are text only. The invitation has one quick reply. The backend sends its payload as `feliam_start_chat`. The legacy v1 names map to v2.
+4. Test with an opted-in test guest. Check **Start chat**, a direct question, switching languages and events, and an event update. When Meta explicitly rejects an unavailable template with code `132001`, the worker defers the job in 15-minute intervals for up to a day before normal failure handling. It never falls back to the old web link.
+5. For a later live launch, confirm billing, Meta approvals and the production sender. Set the five `WHATSAPP_LIVE_` values, including a credential with `whatsapp_business_messaging`. Select `WHATSAPP_MODE=live` only when ready to send. Environment changes take effect on a new deployment.
 
 For an offline delivery check, point `WHATSAPP_TEST_DATABASE_URL` at a migrated local scratch database and run `pnpm test:integration`. The test writes sample invitations to that database and simulates the WhatsApp and concierge providers.
 
-### Event link and QR code
-
-Add a dynamic URL button named **View event** to both templates. Use `<PUBLIC_APP_URL>/e/{{1}}` without a trailing slash on the frontend base URL. For the Feliam frontend, enter `https://feliam.vercel.app/e/{{1}}`. A sample button URL is `https://feliam.vercel.app/e/riverside`, with `riverside` as the variable value if Meta asks for it separately. Use your test frontend host when preparing templates for a separate test environment.
-
-Attach a QR image to the invitation header. The button and QR code both open the same guest page for the event. The backend fills in the event path and generates its QR image when the invitation is sent. [Meta URL buttons and samples](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/components#url-buttons)
-
 ### Invitation template
 
-Create `feliam_event_invitation_v1` in English (US) with positional variables and an image header. Upload a sample QR image for review.
+Use `feliam_event_invitation_v2` with the **Start chat** quick reply. The variables are the guest’s first name, event name, organizer, local date and time, and venue.
 
 ```text
 Hi {{1}},
 
-{{2}} has invited you to {{3}}.
+You’re invited to {{2}}, hosted by {{3}}.
 
-*When* {{4}}
-*Where* {{5}}
+I’m Feliam, your event assistant. I can help with the schedule, directions and check-in.
 
-Tap View event or scan the QR code for the event details. You can reply here with any questions.
+When
+{{4}}
+
+Where
+{{5}}
+
+Tap Start chat or send your question in your preferred language. I’ll verify your invitation here in WhatsApp.
 ```
-
-Sample body values in order
-
-1. Avery
-2. Riverfront Events
-3. Riverside Forum
-4. Wednesday 12 May 2027 from 09.00 to 17.00 EEST
-5. Riverside Conference Centre, 10 River Road
-
-Use **Reply STOP to unsubscribe.** as the footer. Submit the initial invitation as Marketing and follow Meta’s reviewed category.
 
 ### Event update template
 
-Use `feliam_event_update_v1` in English (US) with positional variables. Use **Reply STOP to unsubscribe.** as the footer.
+Use `feliam_event_update_v2` without buttons. The variables are the guest’s first name, organizer, event name and a summary of the change.
 
 ```text
 Hi {{1}},
 
-{{2}} shared an update for {{3}}.
+Here’s an update from {{2}} about {{3}}.
 
-*What changed*
 {{4}}
 
-Tap View event for the latest details.
+Have a question about this change? Reply here in your preferred language.
+
+Feliam, your event assistant
 ```
-
-Sample body values in order
-
-1. Avery
-2. Riverfront Events
-3. Riverside Forum
-4. Dinner has moved to River Lounge.
-
-For a cancellation, the last variable reads **The event has been cancelled.** Submit as Utility for updates tied to an existing invitation and follow Meta’s reviewed category. [Meta template categories](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-categorization)
 
 ## OpenAI setup
 

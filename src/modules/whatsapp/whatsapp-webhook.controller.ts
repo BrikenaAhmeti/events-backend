@@ -11,21 +11,26 @@ import { FieldEncryptionService } from '../../common/security/field-encryption.s
 import { whatsappSender } from '../../common/whatsapp/whatsapp-settings';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { JobQueue } from '../../infrastructure/jobs/job-queue';
-import { WHATSAPP_REPLY, type WhatsAppReplyJob } from './whatsapp-jobs';
+import { START_CHAT_PAYLOAD, WHATSAPP_REPLY, type WhatsAppReplyJob } from './whatsapp-jobs';
 
 export const WHATSAPP_WEBHOOK_PATH = 'webhooks/whatsapp';
 
 const webhookId = z.string().min(1).max(256);
 const phoneNumber = z.string().regex(/^[1-9]\d{6,14}$/);
-const message = z.object({
+const incoming = z.object({
   id: webhookId,
   from: phoneNumber.optional(),
   from_user_id: webhookId.optional(),
   timestamp: z.string().regex(/^\d{1,12}$/).transform((value) => Number(value) * 1_000),
-  type: z.literal('text'),
-  text: z.object({ body: z.string().trim().min(1).max(4_000) }),
   context: z.object({ id: webhookId }).optional(),
 });
+const message = z.discriminatedUnion('type', [
+  incoming.extend({ type: z.literal('text'), text: z.object({ body: z.string().trim().min(1).max(4_000) }) }),
+  incoming.extend({
+    type: z.literal('button'), button: z.object({ payload: z.literal(START_CHAT_PAYLOAD) }),
+    context: z.object({ id: webhookId }),
+  }),
+]);
 const statusEvent = z.object({
   id: webhookId,
   status: z.enum(['sent', 'delivered', 'read', 'failed']),
@@ -113,7 +118,7 @@ export class WhatsAppWebhookController {
           const { data } = inbound;
           if ((!data.from && !data.from_user_id) || data.timestamp > Date.now() + 60_000 ||
             (data.from && sender.recipients && !sender.recipients.has(data.from))) continue;
-          const encryptedText = this.encryption.encrypt(data.text.body);
+          const encryptedText = this.encryption.encrypt(data.type === 'button' ? 'Start chat' : data.text.body);
           if (!encryptedText) continue;
           const payload: WhatsAppReplyJob = {
             senderId: sender.id, messageId: data.id, encryptedText, timestamp: data.timestamp,

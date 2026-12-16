@@ -6,6 +6,7 @@ import type { GuestEventChange } from '../events/application/guest-event-updates
 export const WHATSAPP_INVITATION = 'WHATSAPP_INVITATION';
 export const WHATSAPP_EVENT_UPDATE = 'WHATSAPP_EVENT_UPDATE';
 export const WHATSAPP_REPLY = 'WHATSAPP_REPLY';
+export const START_CHAT_PAYLOAD = 'feliam_start_chat';
 
 export const acceptedWhatsAppStatuses: WhatsAppDeliveryStatus[] = ['ACCEPTED', 'DELIVERED', 'READ'];
 

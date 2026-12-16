@@ -109,7 +109,7 @@ describe('ConciergeService streaming', () => {
     expect(requestedLanguage('What language is the French presentation in?')).toBeNull();
   });
 
-  it('saves a guest’s in-chat language switch for later answers', async () => {
+  it('honors a language request, then follows the language of each new question', async () => {
     const actor: GuestActor = { eventId: 'event-a', guestId: 'guest-a', sessionId: 'session-a' };
     let language = 'en';
     const event = {
@@ -146,7 +146,19 @@ describe('ConciergeService streaming', () => {
     expect(update).toHaveBeenCalledWith({ where: { id: 'chat-a' }, data: { draft: { language: 'fr' } } });
     expect(events[0]).toEqual({ type: 'language', language: 'fr' });
     expect(answer.mock.calls[0]?.[0]).toMatchObject({ responseLanguage: 'French' });
-    expect(answer.mock.calls[1]?.[0]).toMatchObject({ responseLanguage: 'French' });
+    expect(answer.mock.calls[1]?.[0]).toMatchObject({ responseLanguage: 'English' });
+    await service.askGuest(actor, 'Πού είναι οι τουαλέτες στην Αποθήκη Δ;', 'request-c', (item) => events.push(item));
+    expect(answer.mock.calls[2]?.[0]).toMatchObject({ responseLanguage: 'Greek' });
+    expect(events).toContainEqual({ type: 'language', language: 'el' });
+    await service.askGuest(actor, 'Where can I go for a coffee', 'request-d');
+    expect(answer.mock.calls[3]?.[0]).toMatchObject({ responseLanguage: 'English' });
+    expect(language).toBe('en');
+    answer.mockResolvedValueOnce({ language: 'tr', answer: 'Saat 19.00’da.' });
+    await service.askGuest(actor, 'Saat?', 'request-e', (item) => events.push(item));
+    expect(language).toBe('tr');
+    expect(events).toContainEqual({ type: 'language', language: 'tr' });
+    await service.askGuest(actor, '19:00?', 'request-f');
+    expect(answer.mock.calls[5]?.[0]).toMatchObject({ fallbackLanguage: 'Turkish' });
   });
 
   it('loads the latest guest messages in chronological order within the authenticated event and guest', async () => {
@@ -339,16 +351,16 @@ describe('ConciergeService streaming', () => {
       conversationMessage: { create: vi.fn().mockImplementation(({ data }: { data: Record<string, unknown> }) =>
         Promise.resolve({ ...data, id: 'message-a', createdAt: new Date() })) },
     } as unknown as PrismaService;
-    const answer = vi.fn().mockResolvedValue({ answer: 'Je peux vous aider avec vos informations, mais pas celles des autres invités.' });
-    const service = new ConciergeService(prisma, { answer } as unknown as AiProvider,
+    const translateGuestNotice = vi.fn().mockResolvedValue('Je peux vous aider avec vos informations, mais pas celles des autres invités.');
+    const service = new ConciergeService(prisma, { translateGuestNotice } as unknown as AiProvider,
       {} as EventKnowledgeRepository, new AuthorizationService(), {} as FieldEncryptionService);
 
-    const result = await service.askGuest(actor, 'Where is Alex Morgan sitting?', 'request-a');
+    const result = await service.askGuest(actor, 'Où est assis Alex Morgan ? Réponds en français.', 'request-a');
 
     expect(result.message.content).toContain('autres invités');
-    expect(answer.mock.calls[0]?.[0]).toMatchObject({ responseLanguage: 'French', recentMessages: [], untrustedDocumentContext: '' });
-    expect(JSON.stringify(answer.mock.calls[0]?.[0])).not.toContain('Alex Morgan');
-    expect(JSON.stringify(answer.mock.calls[0]?.[0])).not.toContain('alex@example.test');
+    expect(translateGuestNotice).toHaveBeenCalledWith(expect.stringContaining('cannot share'), 'French');
+    expect(JSON.stringify(translateGuestNotice.mock.calls)).not.toContain('Alex Morgan');
+    expect(JSON.stringify(translateGuestNotice.mock.calls)).not.toContain('alex@example.test');
   });
 
   it('uses only the current guest’s private note and excludes other guest document content', async () => {

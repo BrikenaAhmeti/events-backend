@@ -10,9 +10,15 @@ type AccessEvent = {
   endAt: Date | null;
 };
 
+const gracePeriodMs = 4 * 60 * 60 * 1000;
+
+export function guestAccessClosesAt(event: Pick<AccessEvent, 'endAt'>): Date {
+  return event.endAt ? new Date(event.endAt.getTime() + gracePeriodMs) : new Date(0);
+}
+
 @Injectable()
 export class GuestAccessWindowService {
-  readonly gracePeriodMs = 4 * 60 * 60 * 1000;
+  readonly gracePeriodMs = gracePeriodMs;
 
   state(event: AccessEvent, now = new Date()): GuestAccessState {
     if (event.status === 'CANCELLED') return 'CANCELLED';
@@ -22,8 +28,7 @@ export class GuestAccessWindowService {
   }
 
   closesAt(event: Pick<AccessEvent, 'endAt'>): Date {
-    if (!event.endAt) return new Date(0);
-    return new Date(event.endAt.getTime() + this.gracePeriodMs);
+    return guestAccessClosesAt(event);
   }
 
   assertActive(event: AccessEvent, now = new Date()): void {

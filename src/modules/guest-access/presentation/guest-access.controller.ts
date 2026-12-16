@@ -3,6 +3,7 @@ import { ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { Public } from '../../../common/decorators/public.decorator';
+import { GUEST_SESSION_COOKIE } from '../../../common/security/cookie.constants';
 import type { RequestContext } from '../../../common/types/request.types';
 import { GuestAccessService } from '../application/guest-access.service';
 import { GuestSessionGuard } from './guest-session.guard';
@@ -16,8 +17,10 @@ export class GuestAccessController {
   constructor(private readonly access: GuestAccessService) {}
 
   @Get('public/events/:slug')
-  publicEvent(@Param('slug') slug: string) {
-    return this.access.publicEvent(slug);
+  @Header('Cache-Control', 'private, no-store')
+  publicEvent(@Param('slug') slug: string, @Req() request: RequestContext) {
+    const token: unknown = request.cookies?.[GUEST_SESSION_COOKIE];
+    return this.access.publicEvent(slug, typeof token === 'string' ? token : undefined);
   }
 
   @Get('public/event-links/:eventId')

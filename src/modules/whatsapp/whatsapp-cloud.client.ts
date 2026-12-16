@@ -2,11 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { z } from 'zod';
 import type { Environment } from '../../common/config/environment';
+import { START_CHAT_PAYLOAD } from './whatsapp-jobs';
 
 type TemplateComponent =
-  | { type: 'header'; parameters: [{ type: 'image'; image: { id: string } }] }
   | { type: 'body'; parameters: Array<{ type: 'text'; text: string }> }
-  | { type: 'button'; sub_type: 'url'; index: '0'; parameters: [{ type: 'text'; text: string }] };
+  | { type: 'button'; sub_type: 'quick_reply'; index: '0'; parameters: [{ type: 'payload'; payload: string }] };
 
 const messageResponse = z.object({
   messages: z.array(z.object({ id: z.string().min(1) })).min(1),
@@ -15,7 +15,7 @@ const messageResponse = z.object({
 const graphError = z.object({ error: z.object({ code: z.number().int() }) });
 
 export class WhatsAppApiError extends Error {
-  constructor(readonly rejected: boolean, code?: number) {
+  constructor(readonly rejected: boolean, readonly code?: number) {
     super(rejected ? 'WhatsApp rejected the request.' : 'WhatsApp did not confirm the request.');
     this.name = rejected ? `WhatsAppRejected${code === undefined ? '' : `_${code}`}` : 'WhatsAppRequestUncertain';
   }
@@ -25,27 +25,17 @@ export class WhatsAppApiError extends Error {
 export class WhatsAppCloudClient {
   constructor(private readonly config: ConfigService<Environment, true>) {}
 
-  async uploadQrImage(senderId: string, png: Buffer): Promise<string> {
-    const form = new FormData();
-    form.set('messaging_product', 'whatsapp');
-    form.set('type', 'image/png');
-    form.set('file', new Blob([new Uint8Array(png)], { type: 'image/png' }), 'event-qr.png');
-    const data = z.object({ id: z.string().min(1) }).parse(await this.post(senderId, 'media', form));
-    return data.id;
-  }
-
   sendTemplate(
     delivery: { id: string; senderId: string; recipient: string },
-    template: { name: string; body: string[]; slug: string; imageId?: string },
+    template: { name: string; body: string[]; invitation: boolean },
   ) {
-    const components: TemplateComponent[] = [];
-    if (template.imageId) components.push({
-      type: 'header', parameters: [{ type: 'image', image: { id: template.imageId } }],
-    });
-    components.push(
+    const components: TemplateComponent[] = [
       { type: 'body', parameters: template.body.map((text) => ({ type: 'text', text })) },
-      { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: template.slug }] },
-    );
+    ];
+    if (template.invitation) components.push({
+      type: 'button', sub_type: 'quick_reply', index: '0',
+      parameters: [{ type: 'payload', payload: START_CHAT_PAYLOAD }],
+    });
     return this.send(delivery, {
       to: delivery.recipient,
       type: 'template',
@@ -70,7 +60,7 @@ export class WhatsAppCloudClient {
   }
 
   private async send(delivery: { id: string; senderId: string }, message: Record<string, unknown>) {
-    const response = messageResponse.safeParse(await this.post(delivery.senderId, 'messages', {
+    const response = messageResponse.safeParse(await this.post(delivery.senderId, {
       messaging_product: 'whatsapp', recipient_type: 'individual',
       biz_opaque_callback_data: delivery.id, ...message,
     }));
@@ -78,14 +68,13 @@ export class WhatsAppCloudClient {
     return { messageId: response.data.messages[0].id, userId: response.data.contacts?.[0]?.user_id };
   }
 
-  private async post(senderId: string, resource: 'media' | 'messages', body: FormData | object): Promise<unknown> {
+  private async post(senderId: string, body: object): Promise<unknown> {
     const version = this.config.get('WHATSAPP_GRAPH_API_VERSION', { infer: true });
     const token = this.config.get('WHATSAPP_ACCESS_TOKEN', { infer: true });
-    const multipart = body instanceof FormData;
-    const response = await fetch(`https://graph.facebook.com/${version}/${senderId}/${resource}`, {
+    const response = await fetch(`https://graph.facebook.com/${version}/${senderId}/messages`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, ...(multipart ? {} : { 'Content-Type': 'application/json' }) },
-      body: multipart ? body : JSON.stringify(body),
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(12_000),
     }).catch(() => { throw new WhatsAppApiError(false); });
     const data: unknown = await response.json().catch(() => null);

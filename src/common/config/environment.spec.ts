@@ -110,6 +110,17 @@ describe('environment validation', () => {
     });
   });
 
+  it.each(['v1', 'test_v1'])('upgrades legacy %s template names to the in-chat layout', suffix => {
+    expect(validateEnvironment({
+      ...whatsappEnvironment, WHATSAPP_MODE: 'test',
+      WHATSAPP_INVITATION_TEMPLATE: `feliam_event_invitation_${suffix}`,
+      WHATSAPP_UPDATE_TEMPLATE: `feliam_event_update_${suffix}`,
+    })).toMatchObject({
+      WHATSAPP_INVITATION_TEMPLATE: 'feliam_event_invitation_v2',
+      WHATSAPP_UPDATE_TEMPLATE: 'feliam_event_update_v2',
+    });
+  });
+
   it('requires the active sender credentials when both environments are configured', () => {
     expect(() => validateEnvironment({
       ...whatsappEnvironment,

@@ -64,6 +64,8 @@ export type GroundedAnswerInput = {
   recentMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
   requestId: string;
   responseLanguage?: string;
+  fallbackLanguage?: string;
+  whatsapp?: boolean;
   openingGreeting?: boolean;
 };
 
@@ -74,9 +76,10 @@ export abstract class AiProvider {
     focusFields?: string[],
     attachment?: EventExtractionAttachment,
   ): Promise<EventExtractionCandidate>;
+  abstract translateGuestNotice(text: string, language: string): Promise<string>;
   abstract answer(
     input: GroundedAnswerInput,
-  ): Promise<{ answer: string; usage?: Record<string, number> }>;
+  ): Promise<{ answer: string; language?: string; usage?: Record<string, number> }>;
   async answerStream(
     input: GroundedAnswerInput,
     onDelta: (delta: string) => void,

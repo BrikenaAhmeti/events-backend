@@ -141,6 +141,37 @@ describe('GuestAccessService invitation security', () => {
       expect.objectContaining({ httpOnly: true, secure: true, expires: invitation.expiresAt }));
   });
 
+  it('opens a personal link until the four-hour cutoff and blocks it at the cutoff', async () => {
+    const event = {
+      id: 'event-a', slug: 'forum', status: 'PUBLISHED',
+      startAt: new Date('2027-06-10T10:00:00Z'), endAt: new Date('2027-06-10T18:00:00Z'),
+    };
+    const expiresAt = new Date('2027-06-10T22:00:00Z');
+    const invitation = {
+      id: 'invitation-a', guestId: 'guest-a', guest: { id: 'guest-a' }, event,
+      status: 'SENT', revokedAt: null, expiresAt,
+    };
+    const create = vi.fn();
+    const cookie = vi.fn();
+    const service = new GuestAccessService({
+      invitation: { findUnique: vi.fn().mockResolvedValue(invitation), update: vi.fn() },
+      guestSession: { create },
+    } as unknown as PrismaService, new TokenService(), new RateLimitService(),
+    { get: () => '' } as unknown as ConfigService<Environment, true>, new GuestAccessWindowService());
+    const exchange = () => service.exchange({ token: 'a'.repeat(43) }, '127.0.0.1', { cookie } as unknown as Response);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(expiresAt.getTime() - 1);
+      await expect(exchange()).resolves.toMatchObject({ eventId: event.id });
+      vi.setSystemTime(expiresAt);
+      await expect(exchange()).rejects.toMatchObject({ code: 'EVENT_ENDED' });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(cookie).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['ENDED', 'CANCELLED'] as const)('denies both access paths when the event is %s', async (state) => {
     const event = {
       id: 'event-a', slug: 'event-a', status: state === 'CANCELLED' ? 'CANCELLED' : 'PUBLISHED',
@@ -204,6 +235,30 @@ describe('GuestAccessService invitation security', () => {
     expect(query.select).not.toHaveProperty('parkingInformation');
     expect(query.select).not.toHaveProperty('wifiInformation');
     expect(query.select).not.toHaveProperty('organizerName');
+  });
+
+  it('only skips the shared link form for an active session at the same event', async () => {
+    const tokens = new TokenService();
+    const token = tokens.issue();
+    const event = {
+      id: 'event-a', slug: 'forum', status: 'PUBLISHED',
+      startAt: new Date(), endAt: new Date(Date.now() + 3_600_000),
+    };
+    const findFirst = vi.fn().mockResolvedValueOnce({ id: 'private-session' }).mockResolvedValueOnce(null);
+    const service = new GuestAccessService({
+      event: { findFirst: vi.fn().mockResolvedValue(event) }, guestSession: { findFirst },
+    } as unknown as PrismaService, tokens, new RateLimitService(), {} as ConfigService<Environment, true>,
+    new GuestAccessWindowService());
+    const result = await service.publicEvent(event.slug, token.raw);
+    expect(result.hasActiveSession).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('private-session');
+    expect(findFirst.mock.calls[0]?.[0]).toMatchObject({
+      where: { eventId: event.id, tokenHash: token.hash, revokedAt: null, expiresAt: { gt: expect.any(Date) as unknown } },
+    });
+    expect((await service.publicEvent(event.slug, 'wrong-token')).hasActiveSession).toBe(false);
+    event.endAt = new Date(Date.now() - 4 * 3_600_000);
+    expect((await service.publicEvent(event.slug, token.raw)).hasActiveSession).toBe(false);
+    expect(findFirst).toHaveBeenCalledTimes(2);
   });
 
   it('resolves a shared chat URL to the public confirmation page without exposing event details', async () => {

@@ -17,14 +17,26 @@ describe('WhatsApp template values', () => {
   it('uses local time and repeats the date only when the event spans different days', () => {
     expect(invitationTemplateBody('Avery', event)).toEqual([
       'Avery',
-      'Riverfront Events',
       'Riverside Forum',
-      'Wednesday 12 May 2027 from 09.00 to 17.00 EEST',
+      'Riverfront Events',
+      'Wed 12 May 2027, 09:00–17:00 EEST',
       'Riverside Conference Centre, 10 River Road',
     ]);
     const overnight = { ...event, endAt: new Date('2027-05-13T14:00:00Z') };
     expect(invitationTemplateBody('Avery', overnight)[3])
-      .toBe('Wednesday 12 May 2027 at 09.00 EEST to Thursday 13 May 2027 at 17.00 EEST');
+      .toBe('Wed 12 May 2027, 09:00 to Thu 13 May 2027, 17:00 EEST');
+  });
+
+  it('keeps the venue itinerary intact without duplicating it or cutting through an address', () => {
+    const venue = 'Day 1: Agora Modiano. Day 2: Warehouses C and D, Port of Thessaloniki. Closing party: Ypsilon.';
+    const body = invitationTemplateBody('**Avery**', {
+      ...event, venue, venueAddress: 'Day 1: Agora Modiano, Ermou and Vasileos Irakleiou Street, 546...', destination: 'Thessaloniki',
+      startAt: new Date('2026-12-16T16:30:00Z'), endAt: new Date('2026-12-17T20:00:00Z'),
+    });
+    expect(body[0]).toBe('Avery');
+    expect(body[3]).toBe('Wed 16 Dec 2026, 18:30 to Thu 17 Dec 2026, 22:00 EET');
+    expect(body[4]).toBe(venue);
+    expect(invitationTemplateBody('Avery', { ...event, venue: null, venueAddress: null })[4]).toBe('Venue to be confirmed');
   });
 
   it('turns schedule changes into sentences and leaves embedded links usable', () => {
@@ -41,10 +53,10 @@ describe('WhatsApp template values', () => {
       ...schedule,
       { label: 'Parking', before: null, after: 'Updated hours: 08:00–18:00; map at https://example.test/map' },
     ]);
-    expect(summary).toContain('Dinner has been added to the schedule. Starts on Wednesday, 12 May 2027 at 18.30');
-    expect(summary).toContain('Location is West Hall. Dinner is from 18.30 to 20.00.');
-    expect(summary).toContain('Updated hours 08.00 to 18.00. Map at https://example.test/map');
-    expect(summary.replace('https://example.test/map', '')).not.toMatch(/[:;–—]/);
+    expect(summary).toContain('Dinner has been added to the schedule. It starts on Wednesday, 12 May 2027 at 18:30');
+    expect(summary).toContain('The location is West Hall. Dinner is from 18:30–20:00.');
+    expect(summary).toContain('Updated hours: 08:00–18:00; map at https://example.test/map');
+    expect(summary).not.toContain('*');
   });
 
   const dinner = {
@@ -67,7 +79,7 @@ describe('WhatsApp template values', () => {
       ...dinner, startAt: new Date('2027-05-12T16:00:00Z'), location: null,
     }, event.timezone);
     expect(updateTemplateBody('Avery', event, changes)[3]).toBe(
-      'Dinner now starts on Wednesday, 12 May 2027 at 19.00 (Europe/Athens). The location for Dinner is no longer listed.',
+      'Dinner now starts on Wednesday, 12 May 2027 at 19:00 (Europe/Athens). The location for Dinner is no longer listed.',
     );
   });
 

@@ -105,9 +105,9 @@ describe('GuestsService', () => {
     await service.add(actor, 'request-a', event.id, {
       fullName: 'Avery Stone', email: 'avery@example.test', whatsappNumber: '+30 690 000 0000',
     });
-    expect(create).toHaveBeenCalledWith({ data: expect.objectContaining({
+    expect(create.mock.calls[0]?.[0]).toMatchObject({ data: {
       phone: '+30 690 000 0000', whatsappNumber: '306900000000',
-    }) });
+    } });
   });
 
   it('preserves an unsubscribe during other edits and registers an explicitly entered number', async () => {
@@ -123,14 +123,14 @@ describe('GuestsService', () => {
     new EventMutationPolicyService(new AuthorizationService(), new EventLifecycleService()));
 
     await service.update(actor, 'request-a', event.id, guest.id, { fullName: 'Avery Rivers' });
-    expect(update).toHaveBeenLastCalledWith({
+    expect(update.mock.calls.at(-1)?.[0]).toMatchObject({
       where: { id: guest.id, eventId: event.id },
-      data: expect.objectContaining({ whatsappNumber: undefined }),
+      data: { whatsappNumber: undefined },
     });
     await service.update(actor, 'request-b', event.id, guest.id, { whatsappNumber: guest.phone });
-    expect(update).toHaveBeenLastCalledWith({
+    expect(update.mock.calls.at(-1)?.[0]).toMatchObject({
       where: { id: guest.id, eventId: event.id, whatsappNumber: null },
-      data: expect.objectContaining({ whatsappNumber: '306900000000' }),
+      data: { whatsappNumber: '306900000000' },
     });
   });
 

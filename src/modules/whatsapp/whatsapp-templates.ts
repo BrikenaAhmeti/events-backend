@@ -1,10 +1,12 @@
 import type { Event } from '@prisma/client';
 import type { GuestEventChange, ScheduleUpdateField } from '../events/application/guest-event-updates';
+import { whatsappText } from './whatsapp-text';
 
 function templateText(value: string, maximum: number): string {
-  const plain = value.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+  const plain = whatsappText(value).replace(/[\s\p{Cc}]+/gu, ' ').trim();
   if (plain.length <= maximum) return plain;
-  return `${plain.slice(0, maximum - 1).trimEnd()}…`;
+  const shortened = plain.slice(0, maximum - 1).replace(/\s+\S*$/, '').trimEnd();
+  return `${shortened}…`;
 }
 
 type InvitationEvent = Pick<Event,
@@ -12,9 +14,9 @@ type InvitationEvent = Pick<Event,
 > & { client: { name: string } };
 
 function eventTime(event: Pick<InvitationEvent, 'startAt' | 'endAt' | 'timezone'>): string {
-  if (!event.startAt) return 'See the event page for the time';
+  if (!event.startAt) return 'Time to be confirmed';
   const options: Intl.DateTimeFormatOptions = {
-    weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+    weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short',
   };
   const formatter = (timeZone: string) => new Intl.DateTimeFormat('en-GB', { ...options, timeZone });
@@ -30,29 +32,38 @@ function eventTime(event: Pick<InvitationEvent, 'startAt' | 'endAt' | 'timezone'
     );
     return {
       day: `${weekday} ${day} ${month} ${year}`,
-      time: `${hour}.${minute}`,
-      zone: timeZoneName.replace(/([+-])(\d{1,2}):(\d{2})$/, (_, sign: string, hours: string, minutes: string) =>
-        `${sign}${hours.padStart(2, '0')}${minutes}`).replace('-', '−'),
+      time: `${hour}:${minute}`,
+      zone: timeZoneName,
     };
   };
   const start = parts(event.startAt);
-  if (!event.endAt) return `${start.day} at ${start.time} ${start.zone}`;
+  if (!event.endAt) return `${start.day}, ${start.time} ${start.zone}`;
   const end = parts(event.endAt);
   if (start.day === end.day && start.zone === end.zone)
-    return `${start.day} from ${start.time} to ${end.time} ${end.zone}`;
-  return `${start.day} at ${start.time} ${start.zone} to ${end.day} at ${end.time} ${end.zone}`;
+    return `${start.day}, ${start.time}–${end.time} ${end.zone}`;
+  const startZone = start.zone !== end.zone ? ` ${start.zone}` : '';
+  return `${start.day}, ${start.time}${startZone} to ${end.day}, ${end.time} ${end.zone}`;
 }
 
-function updateText(value: string): string {
-  return value.split(/(https?:\/\/\S+)/gi).map((part, index) =>
-    index % 2 ? part : part
-      .replace(/(?<=\d):(?=\d{2}\b)/g, '.')
-      .replace(/(\d{1,2}\.\d{2})\s*[–—-]\s*(?=\d{1,2}\.\d{2})/g, '$1 to ')
-      .replace(/\s*(?:[–—;]|\s-\s)\s*(\p{Ll})?/gu, (_, letter: string | undefined) =>
-        `. ${letter?.toUpperCase() ?? ''}`)
-      .replace(/:\s*/g, ' ')
-      .replace(/,\s+(and|or)\s+/gi, ' $1 ')
-  ).join('');
+function eventLocation(event: InvitationEvent): string {
+  const clean = (value: string | null) => value ? whatsappText(value).replace(/\s+/g, ' ').trim() : '';
+  const venue = clean(event.venue);
+  const address = clean(event.venueAddress);
+  const city = clean(event.destination);
+  const includes = (part: string, other: string) => part.toLowerCase().includes(other.toLowerCase());
+  // Multi-site venues already describe each stop. Don't append the street-by-street itinerary.
+  const itinerary = /\bday\s*\d|\bmultiple (?:locations|venues)/i.test(venue);
+  let place = venue;
+  if (!itinerary && address && !includes(venue, address)) {
+    const combined = includes(address, venue) ? address : `${venue}, ${address}`;
+    if (combined.length <= 160) place = combined;
+  }
+  if (city && !includes(place, city) && place.length + city.length + 2 <= 160)
+    place = place ? `${place.replace(/\.$/, '')}, ${city}` : city;
+  if (place.length > 160 || (!place && address)) {
+    return `${city && city.length < 80 ? city + '. ' : ''}Ask me for directions to your session.`;
+  }
+  return place || 'Venue to be confirmed';
 }
 
 function sentence(value: string): string {
@@ -99,7 +110,7 @@ function describeScheduleUpdate(
       .filter((field) => previous[field] !== current[field])
       .map((field) => [field, current[field]]));
   }
-  const oldTitle = templateText(updateText(before.split('\n', 1)[0]), 90);
+  const oldTitle = templateText(before.split('\n', 1)[0], 90);
   const introductions: Record<ScheduleUpdateField, string> = {
     title: `${oldTitle} is now called`,
     startAt: `${title} now starts on`,
@@ -116,41 +127,40 @@ function describeScheduleUpdate(
   };
   const details = (Object.entries(fields) as [ScheduleUpdateField, string | null][]).map(([field, value]) =>
     value
-      ? sentence(`${introductions[field]} ${templateText(updateText(value), 145)}`)
+      ? sentence(`${introductions[field]} ${templateText(value, 145)}`)
       : removals[field] ?? '',
   ).filter(Boolean).join(' ');
-  return details || `${title} has changed. See the event page for the latest details.`;
+  return details || `${title} has changed. Ask me for the latest details.`;
 }
 
 function describeChange({ label, before, after, scheduleFields }: GuestEventChange): string {
   if (label === 'Event status' && after === 'Cancelled') return 'The event has been cancelled.';
   if (label.startsWith('Schedule: ')) {
-    const title = templateText(updateText(label.slice('Schedule: '.length)), 90);
+    const title = templateText(label.slice('Schedule: '.length), 90);
     if (!after) return `${title} has been removed from the schedule.`;
     if (before) return describeScheduleUpdate(title, before, after, scheduleFields);
     const [, ...lines] = after.split('\n');
-    const details = lines.map((line) => sentence(updateText(line
-      .replace(/^Starts: /, 'Starts on ')
-      .replace(/^Ends: /, 'Ends on ')
-      .replace(/^Location: /, 'Location is ')
-      .replace(/^Category: /, 'Category is ')))).join(' ');
+    const details = lines.map((line) => sentence(line
+      .replace(/^Starts: /, 'It starts on ')
+      .replace(/^Ends: /, 'It ends on ')
+      .replace(/^Location: /, 'The location is ')
+      .replace(/^Category: /, 'The category is '))).join(' ');
     const heading = `${title} has been added to the schedule.`;
     return details ? `${heading} ${templateText(details, 215)}` : heading;
   }
-  const field = templateText(updateText(label.replace('About the event', 'Event description').replace('Wi-Fi', 'WiFi')), 90);
+  const field = templateText(label.replace('About the event', 'Event description'), 90);
   if (!after) return `${field} is no longer listed.`;
   const introduction = Object.hasOwn(changeIntroductions, label) ? changeIntroductions[label] : `${field} has changed.`;
-  return sentence(`${introduction} ${templateText(updateText(after), 135)}`);
+  return sentence(`${introduction} ${templateText(after, 135)}`);
 }
 
 export function invitationTemplateBody(guest: string, event: InvitationEvent): string[] {
-  const location = [...new Set([event.venue, event.venueAddress, event.destination].filter(Boolean))].join(', ');
   return [
     templateText(guest, 70),
-    templateText(event.organizerName?.trim() || event.client.name, 90),
     templateText(event.name, 120),
+    templateText(event.organizerName?.trim() || event.client.name, 90),
     templateText(eventTime(event), 180),
-    templateText(location || 'See the event page for the venue', 160),
+    templateText(eventLocation(event), 160),
   ];
 }
 

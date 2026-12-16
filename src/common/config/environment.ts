@@ -3,6 +3,14 @@ import { internationalWhatsAppNumber } from '../whatsapp/whatsapp-number';
 
 const optionalUrl = z.string().url().or(z.literal('')).default('');
 
+// Both sender accounts now use the same WhatsApp-only layout. Migrate the old
+// environment names too, since those templates require a QR header and a URL.
+function whatsappTemplate(kind: 'invitation' | 'update') {
+  const base = `feliam_event_${kind}`;
+  return z.string().regex(/^[a-z0-9_]+$/).default(`${base}_v2`).transform((name) =>
+    name === `${base}_v1` || name === `${base}_test_v1` ? `${base}_v2` : name);
+}
+
 export const environmentSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -43,8 +51,8 @@ export const environmentSchema = z
     WHATSAPP_APP_SECRET: z.string().trim().default(''),
     WHATSAPP_VERIFY_TOKEN: z.string().trim().default(''),
     WHATSAPP_TEST_RECIPIENTS: z.string().trim().default(''),
-    WHATSAPP_INVITATION_TEMPLATE: z.string().regex(/^[a-z0-9_]+$/).default('feliam_event_invitation_v1'),
-    WHATSAPP_UPDATE_TEMPLATE: z.string().regex(/^[a-z0-9_]+$/).default('feliam_event_update_v1'),
+    WHATSAPP_INVITATION_TEMPLATE: whatsappTemplate('invitation'),
+    WHATSAPP_UPDATE_TEMPLATE: whatsappTemplate('update'),
     WHATSAPP_TEMPLATE_LANGUAGE: z.string().regex(/^[a-z]{2,3}(_[A-Z]{2})?$/).default('en_US'),
     COOKIE_SECRET: z.string().min(32).default('development-only-secret-change-me-now'),
     COOKIE_DOMAIN: z.string().default(''),
@@ -61,7 +69,6 @@ export const environmentSchema = z
         WHATSAPP_APP_SECRET: Boolean(environment.WHATSAPP_APP_SECRET),
         WHATSAPP_VERIFY_TOKEN: environment.WHATSAPP_VERIFY_TOKEN.length >= 32,
         DATA_ENCRYPTION_KEY: Boolean(environment.DATA_ENCRYPTION_KEY),
-        PUBLIC_APP_URL: /^https:\/\//i.test(environment.PUBLIC_APP_URL),
       };
       for (const [field, valid] of Object.entries(requirements)) {
         if (!valid) context.addIssue({ code: 'custom', path: [field], message: 'Required for WhatsApp messaging' });

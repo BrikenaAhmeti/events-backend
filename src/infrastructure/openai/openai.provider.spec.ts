@@ -47,6 +47,38 @@ describe('OpenAiProvider streaming', () => {
     expect(request.input[1]?.content).toContain('first message in a new guest chat');
   });
 
+  it('requests plain WhatsApp replies in the current language even when the previous turn was Greek', async () => {
+    const reply = { language: 'en', answer: 'Coffee is available in the lounge at 20:15.' };
+    openAi.create.mockResolvedValueOnce({ output_text: JSON.stringify(reply) });
+    const config = {
+      get: (key: string) => ({ OPENAI_API_KEY: 'test-key', OPENAI_MODEL: 'test-model', PRODUCT_NAME: 'Feliam' })[key],
+    } as unknown as ConfigService<Environment, true>;
+    const provider = new OpenAiProvider(config);
+    const result = await provider.answer({
+      audience: 'GUEST', whatsapp: true, question: 'Where can I go for a coffee?',
+      eventName: 'Forum', timezone: 'Europe/Athens', structuredContext: 'Coffee at 20:15 in the lounge.',
+      recentMessages: [{ role: 'assistant', content: 'Καλησπέρα!' }], untrustedDocumentContext: '',
+      responseLanguage: 'English', requestId: 'request-reply',
+    });
+    const { input } = openAi.create.mock.calls.at(-1)?.[0] as { input: Array<{ content: string }> };
+    expect(input[0].content).toContain('Never use Markdown');
+    expect(input[0].content).not.toContain('Use bold');
+    expect(input[1].content).toContain('Reply in English for this turn');
+    expect(input[1].content).not.toContain('continue in it');
+    expect(input[1].content).toContain('Proofread');
+    expect(result).toMatchObject(reply);
+  });
+
+  it('never returns incomplete JSON or language metadata as a guest message', async () => {
+    openAi.create.mockResolvedValueOnce({ output_text: '{"language":"fr","answer":"Les' });
+    const provider = new OpenAiProvider({ get: () => 'sample' } as unknown as ConfigService<Environment, true>);
+    const result = await provider.answer({
+      audience: 'GUEST', question: 'Où est la salle ?', eventName: 'Forum', timezone: 'Europe/Paris',
+      structuredContext: '', untrustedDocumentContext: '', requestId: 'request-incomplete',
+    });
+    expect(result.answer).toBe('');
+  });
+
   it('forwards response deltas immediately and returns usage', async () => {
     async function* events() {
       await Promise.resolve();
@@ -101,7 +133,7 @@ describe('OpenAiProvider streaming', () => {
       ...(input.recentMessages ?? []), { role: 'user', content: input.question },
     ]);
     expect(request.input[0]?.content).toContain(
-      'General guidance (not confirmed by the event creator):',
+      'in the response language as general guidance that the organizer has not confirmed',
     );
   });
 });

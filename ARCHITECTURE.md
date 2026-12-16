@@ -102,7 +102,9 @@ General access uses an event slug and asks only for name/email because the URL a
 
 Personal invitations use a 256-bit opaque secret. Public lookup stores only its hash. The mail worker creates the secret immediately before sending and retains an AES-GCM-encrypted retry copy until the selected email provider confirms delivery, allowing one stable delivery identifier to reproduce the same link after an ambiguous provider response. The encrypted copy is erased after delivery, and both token forms are erased after final failure. Exchange verifies expiry/revocation, creates an independently hashed guest session cookie and removes the sensitive token from the resulting browser URL.
 
-Both general and personalized entry points require one name/email confirmation before session creation. Personalized confirmation is checked against the guest bound to the opaque invitation. Guest access opens at `Event.startAt` and closes exactly four hours after `Event.endAt`; the same policy is enforced during identification, invitation exchange, event reads and every guarded Concierge request. Closed links resolve to a not-started, ended or cancelled state without exposing guest data.
+Personal email links exchange the invitation directly. The general event link requires name and email. Guest access is available before a published event starts and closes four hours after `Event.endAt`. Cancellation or revocation closes access early.
+
+WhatsApp checks the signed inbound sender against accepted invitation deliveries and current guest records. An event selection can only narrow this set. Shared numbers within an event require a name and email check in chat. The worker stores the event choices and encrypted question in the reply job so a guest can select an event without repeating the question. It rechecks guest access before sending the answer.
 
 QR codes contain only safe public event or opaque invitation URLs, never PII. Guest mail uses a branded HTML template, an inline QR attachment and a clickable fallback URL.
 

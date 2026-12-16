@@ -111,6 +111,30 @@ describe('HTTP application boundary', () => {
     expect(JSON.parse(response.text) as unknown).toMatchObject({ code: 'WHATSAPP_INVALID_SIGNATURE' });
   });
 
+  it('accepts Start chat only with a signed button payload and message context', async () => {
+    const button = {
+      id: 'wamid.start', from: '12025550101', timestamp: String(Math.floor(Date.now() / 1000)),
+      type: 'button', button: { text: 'Start chat', payload: 'feliam_start_chat' }, context: { id: 'wamid.invitation' },
+    };
+    const body = JSON.stringify({
+      object: 'whatsapp_business_account', entry: [{
+        id: whatsapp.WHATSAPP_BUSINESS_ACCOUNT_ID, changes: [{ field: 'messages', value: {
+          messaging_product: 'whatsapp', metadata: { phone_number_id: whatsapp.WHATSAPP_PHONE_NUMBER_ID },
+          messages: [button, { ...button, id: 'other', button: { payload: 'other' } },
+            { ...button, id: 'no-quote', context: undefined }],
+        } }],
+      }],
+    });
+    await request(app.getHttpServer() as Server).post(webhookPath).set('Content-Type', 'application/json')
+      .set('x-hub-signature-256', `sha256=${createHmac('sha256', whatsapp.WHATSAPP_APP_SECRET).update(body).digest('hex')}`)
+      .send(body).expect(200);
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(upsert.mock.calls[0]?.[0].create.payload).toMatchObject({
+      messageId: button.id, quotedId: button.context.id, encryptedText: expect.any(String) as unknown,
+    });
+    upsert.mockClear();
+  });
+
   it('deduplicates signed test messages and ignores other senders and recipients', async () => {
     const http = request(app.getHttpServer() as Server);
     const send = (id: string, sender: string) => {

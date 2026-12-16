@@ -10,7 +10,8 @@ import { AiProvider } from '../../../infrastructure/openai/ai.provider';
 import { EventKnowledgeRepository } from '../../knowledge/infrastructure/event-knowledge.repository';
 import { AuthorizationService } from '../../memberships/application/authorization.service';
 import { Permission } from '../../memberships/domain/permission';
-import { languageName, requestedLanguage } from './guest-chat-language';
+import { languageName, messageLanguage } from './guest-chat-language';
+import { privacyNotice, unavailableNotice, type GuestNotice } from './guest-notices';
 
 const answerSchema = z.string().trim().min(1).max(4_000);
 
@@ -61,7 +62,7 @@ export class ConciergeService {
   }
 
   async askGuest(
-    actor: Pick<GuestActor, 'guestId' | 'eventId'>,
+    actor: Pick<GuestActor, 'guestId' | 'eventId'> & { whatsapp?: boolean },
     question: string,
     requestId: string,
     onEvent?: (event: ConciergeStreamEvent) => void,
@@ -81,11 +82,7 @@ export class ConciergeService {
       ...fullName.split(/\s+/).filter((part) => part.length >= 4),
     ]).filter((value) => value.trim().length > 0);
     if (this.asksAboutOtherGuests(question, otherGuestIdentifiers)) {
-      return this.replyPrivately(
-        event, guest.id, question,
-        'I can help with your own arrangements and shared event details, but I cannot share another guest’s information.',
-        onEvent,
-      );
+      return this.replyPrivately(event, guest.id, question, onEvent);
     }
     const privateContext = this.needsPrivateContext(question)
       ? [
@@ -114,6 +111,7 @@ export class ConciergeService {
       type: 'GUEST',
       audience: 'GUEST',
       guestId: guest.id,
+      whatsapp: actor.whatsapp,
       privateContext,
       otherGuestIdentifiers,
       onEvent,
@@ -221,6 +219,7 @@ export class ConciergeService {
     userId?: string;
     guestId?: string;
     privateContext?: string;
+    whatsapp?: boolean;
     otherGuestIdentifiers?: string[];
     onEvent?: (event: ConciergeStreamEvent) => void;
   }) {
@@ -230,18 +229,9 @@ export class ConciergeService {
       input.userId,
       input.guestId,
     );
-    const draft = conversation.draft as { language?: string } | null;
-    let responseLanguage = input.type === 'GUEST' ? draft?.language ?? 'en' : undefined;
-    if (input.type === 'GUEST') {
-      const changedTo = requestedLanguage(input.question);
-      if (changedTo && changedTo !== responseLanguage) {
-        responseLanguage = changedTo;
-        await this.prisma.conversation.update({
-          where: { id: conversation.id }, data: { draft: { ...(draft ?? {}), language: changedTo } },
-        });
-        this.publish(input, { type: 'language', language: changedTo });
-      }
-    }
+    const language = input.type === 'GUEST'
+      ? await this.guestLanguage(conversation, input.question, input.onEvent)
+      : undefined;
     const recentMessages = [...(conversation.messages ?? [])].reverse()
       .filter((message) => !this.mentionsOtherGuest(message.content, input.otherGuestIdentifiers))
       .map((message) => ({
@@ -273,7 +263,7 @@ export class ConciergeService {
           eventName: input.event.name,
           timezone: input.event.timezone ?? 'UTC',
           structuredContext: this.withoutOtherGuests(
-            this.structuredContext(input.event, input.question), input.otherGuestIdentifiers,
+            this.structuredContext(input.event, input.question, language ? language.detected ?? 'auto' : undefined), input.otherGuestIdentifiers,
             input.audience === 'GUEST',
             [input.event.organizerEmail, ...input.event.contacts.map(({ email }) => email)].filter((value): value is string => Boolean(value)),
           ),
@@ -286,7 +276,9 @@ export class ConciergeService {
           privateGuestContext: input.privateContext,
           recentMessages,
           requestId: input.requestId,
-          responseLanguage: languageName(responseLanguage) ?? undefined,
+          whatsapp: input.whatsapp,
+          responseLanguage: languageName(language?.detected) ?? undefined,
+          fallbackLanguage: languageName(language?.current) ?? undefined,
         };
       const response = input.audience === 'GUEST'
         ? await this.ai.answer(context)
@@ -294,11 +286,18 @@ export class ConciergeService {
             this.publish(input, { type: 'delta', messageId: responseMessageId, delta }),
           );
       const answer = answerSchema.safeParse(response.answer);
-      const safeAnswer = answer.success &&
-        !this.mentionsOtherGuest(answer.data, input.otherGuestIdentifiers)
+      // A short or transliterated question may be ambiguous to the local
+      // detector. Keep the language actually used for follow-ups like “2”.
+      const reported = 'language' in response ? response.language : undefined;
+      if (answer.success && language && typeof reported === 'string' && languageName(reported) &&
+        reported !== language.current) {
+        await language.remember(reported);
+        language.current = reported;
+      }
+      const safeAnswer = answer.success && !this.mentionsOtherGuest(answer.data, input.otherGuestIdentifiers)
         ? answer.data
-        : input.audience === 'GUEST'
-          ? 'I cannot share another guest’s information. Please ask the organizer if you need help.'
+        : language
+          ? await this.guestNotice(language.current, answer.success ? privacyNotice : unavailableNotice)
           : 'I do not have that information for this event yet.';
       if (input.audience === 'GUEST')
         this.publish(input, { type: 'delta', messageId: responseMessageId, delta: safeAnswer });
@@ -329,7 +328,8 @@ export class ConciergeService {
           id: responseMessageId,
           conversationId: conversation.id,
           role: 'CONCIERGE',
-          content: 'Concierge is temporarily unavailable. Please try again shortly.',
+          content: language ? await this.guestNotice(language.current, unavailableNotice)
+            : 'Concierge is temporarily unavailable. Please try again shortly.',
           status: 'FAILED',
         },
       });
@@ -389,7 +389,8 @@ export class ConciergeService {
     return (
       existing ??
       this.prisma.conversation.create({
-        data: { clientId: event.clientId, eventId: event.id, type, userId, guestId },
+        data: { clientId: event.clientId, eventId: event.id, type, userId, guestId,
+          ...(type === 'GUEST' ? { draft: { language: 'en' } } : {}) },
         include,
       })
     );
@@ -425,7 +426,8 @@ export class ConciergeService {
   }
 
   private needsPrivateContext(question: string): boolean {
-    return /\b(my|mine|i|room|flight|transfer|dietary|allerg|accessib|hotel|seat|table|arrangement|assignment|entry|door)\b/i.test(question);
+    return /(?:^|\s)(?:μου|δωμάτιο|θέση|τραπέζι|πτήση|ξενοδοχείο|μεταφορά)(?!\p{L})/iu.test(question) ||
+      /\b(my|mine|room|flight|transfer|dietary|allerg|accessib|hotel|seat|table|arrangement|assignment|entry|door)\b/i.test(question);
   }
 
   private mentionsOtherGuest(value: string, identifiers: string[] | undefined): boolean {
@@ -452,46 +454,51 @@ export class ConciergeService {
 
   private asksAboutOtherGuests(question: string, identifiers: string[]): boolean {
     return this.mentionsOtherGuest(question, identifiers) ||
-      /\b(other guests?|another guest|guest list|attendee list|who else|who is (coming|attending|sitting)|who'?s (coming|attending|sitting)|everyone else|someone else|their (seat|room|email|phone|details)|near me|next to me|beside me|my neighbou?r|my room ?mate|table ?mates?)\b|\b(all|other|another|list of|names of)\s+(the\s+)?(guests?|attendees?|participants?)\b|\b(guest|attendee|participant)\s+(names?|emails?|contacts?|seats?|rooms?)\b/i.test(question);
+      /(?:άλλ(?:οι|ους|ων) (?:καλεσμέν|επισκέπτ)|λίστα (?:καλεσμένων|συμμετεχόντων)|ποιοι (?:έρχονται|συμμετέχουν)|δίπλα μου)/iu.test(question) ||
+      /\b(other guests?|another guest|guest list|attendee list|who else|who is (coming|attending|sitting)|who'?s (coming|attending|sitting)|everyone else|someone else|their (seat|room|email|phone|details)|(?:who is|who sits|who is sitting|who is seated) (?:near|next to|beside) me|my neighbou?r|my room ?mate|table ?mates?)\b|\b(all|other|another|list of|names of)\s+(the\s+)?(guests?|attendees?|participants?)\b|\b(guest|attendee|participant)\s+(names?|emails?|contacts?|seats?|rooms?)\b/i.test(question);
+  }
+
+  private async guestLanguage(
+    conversation: { id: string; draft: unknown }, question: string,
+    onEvent?: (event: ConciergeStreamEvent) => void,
+  ) {
+    const draft = conversation.draft as { language?: string } | null;
+    const detected = messageLanguage(question);
+    const previous = draft?.language ?? 'en';
+    const remember = async (code: string) => {
+      await this.prisma.conversation.update({
+        where: { id: conversation.id }, data: { draft: { ...draft, language: code } },
+      });
+      onEvent?.({ type: 'language', language: code });
+    };
+    if (detected && detected !== previous) await remember(detected);
+    return { detected, current: detected ?? previous, remember };
+  }
+
+  async guestNotice(code: string, notice: GuestNotice): Promise<string> {
+    if (code === 'el' || code === 'en') return notice[code];
+    const language = languageName(code);
+    if (!language) return notice.en;
+    // Only translate predefined copy. Names, verification details and the guest's
+    // original question never leave the application for these notices.
+    try {
+      const translated = await this.ai.translateGuestNotice(notice.en, language);
+      if (translated && translated.length <= 1000) return translated;
+    } catch {
+      // Keep guest access and privacy notices available during provider outages.
+    }
+    return notice.en;
   }
 
   private async replyPrivately(
     event: Awaited<ReturnType<ConciergeService['loadEvent']>>,
     guestId: string,
     question: string,
-    reply: string,
     onEvent?: (event: ConciergeStreamEvent) => void,
   ) {
     const conversation = await this.conversation(event, 'GUEST', undefined, guestId);
-    const draft = conversation.draft as { language?: string } | null;
-    const changedTo = requestedLanguage(question);
-    const language = changedTo ?? draft?.language ?? 'en';
-    if (changedTo && changedTo !== draft?.language) {
-      await this.prisma.conversation.update({
-        where: { id: conversation.id }, data: { draft: { ...(draft ?? {}), language: changedTo } },
-      });
-      onEvent?.({ type: 'language', language: changedTo });
-    }
-    let localizedReply = reply;
-    if (language !== 'en') {
-      try {
-        const translated = await this.ai.answer({
-          audience: 'GUEST',
-          question: 'A guest asked for another attendee’s private details. Politely say that you can help with their own arrangements and shared event details, but cannot share another guest’s information. Do not mention any attendee by name.',
-          eventName: event.name,
-          timezone: event.timezone ?? 'UTC',
-          structuredContext: `Event: ${event.name}`,
-          untrustedDocumentContext: '',
-          recentMessages: [],
-          responseLanguage: languageName(language) ?? 'English',
-          requestId: randomUUID(),
-        });
-        if (answerSchema.safeParse(translated.answer).success)
-          localizedReply = translated.answer;
-      } catch {
-        // Keep the privacy refusal available even if translation is unavailable.
-      }
-    }
+    const language = await this.guestLanguage(conversation, question, onEvent);
+    const localizedReply = await this.guestNotice(language.current, privacyNotice);
     await this.prisma.conversationMessage.create({
       data: { conversationId: conversation.id, role: 'USER', content: question, status: 'COMPLETE' },
     });
@@ -523,19 +530,22 @@ export class ConciergeService {
   private structuredContext(
     event: Awaited<ReturnType<ConciergeService['loadEvent']>>,
     question: string,
+    language?: string,
   ): string {
     const terms = question
       .toLowerCase()
-      .split(/[^a-z0-9]+/)
+      .split(/[^\p{L}\p{N}]+/u)
       .filter((term) => term.length > 2);
     const matches = (...values: Array<string | null>) =>
       terms.some((term) => values.some((value) => value?.toLowerCase().includes(term)));
-    const scheduleIntent =
+    // Event records and schedules may be in a different language from the guest.
+    const multilingual = Boolean(language && language !== 'en');
+    const scheduleIntent = multilingual ||
       /\b(when|time|today|tonight|tomorrow|where|schedule|agenda|next|room|meet|registration|speaker|dinner|lunch|breakfast|session)\b/i.test(
         question,
       );
-    const contactIntent = /\b(contact|phone|email|emergency|organizer|help)\b/i.test(question);
-    const locationIntent = /\b(where|address|location|venue|room|meet|hotel)\b/i.test(question);
+    const contactIntent = multilingual || /\b(contact|phone|email|emergency|organizer|help)\b/i.test(question);
+    const locationIntent = multilingual || /\b(where|address|location|venue|room|meet|hotel)\b/i.test(question);
     const schedule = event.schedule
       .filter(
         (item) =>

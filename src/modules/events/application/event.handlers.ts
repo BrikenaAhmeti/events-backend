@@ -16,7 +16,7 @@ import { OutboxService } from '../../../infrastructure/jobs/outbox.service';
 import { AuthorizationService } from '../../memberships/application/authorization.service';
 import { Permission } from '../../memberships/domain/permission';
 import { validChatGuests } from '../../guests/application/guest.contracts';
-import { GuestAccessWindowService } from '../../guest-access/application/guest-access-window.service';
+import { guestAccessClosesAt, GuestAccessWindowService } from '../../guest-access/application/guest-access-window.service';
 import { queueGuestInvitations } from '../../invitations/application/queue-guest-invitations';
 import { queueWhatsAppEventUpdates } from '../../whatsapp/whatsapp-jobs';
 import { EventCompletenessService } from '../domain/event-completeness.service';
@@ -327,6 +327,18 @@ export class UpdateEventDetailsHandler implements ICommandHandler<UpdateEventDet
         status === updated.status
           ? updated
           : await transaction.event.update({ where: { id: eventId }, data: { status } });
+      if (status === 'PUBLISHED' && existing.endAt && finalized.endAt &&
+        existing.endAt.getTime() !== finalized.endAt.getTime()) {
+        // Move only active, event-bound expiries. A custom expiry or revocation
+        // must survive a change to the schedule.
+        const previous = guestAccessClosesAt(existing);
+        if (previous > new Date()) {
+          const where = { eventId, revokedAt: null, expiresAt: previous };
+          const data = { expiresAt: guestAccessClosesAt(finalized) };
+          await transaction.invitation.updateMany({ where: { ...where, status: { not: 'REVOKED' } }, data });
+          await transaction.guestSession.updateMany({ where, data });
+        }
+      }
       const changes = [
         ...eventDetailChanges(existing, finalized),
         ...(editsFacts ? eventFactChanges(previousFacts,

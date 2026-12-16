@@ -46,17 +46,23 @@ export class InvitationsService {
         ...(sender ? {
           whatsappDeliveries: {
             where: { senderId: sender.id, kind: WHATSAPP_INVITATION },
-            orderBy: { createdAt: 'desc' }, take: 1, select: { status: true, recipient: true },
+            orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, status: true, recipient: true },
           },
         } : {}),
       },
     });
+    const failed = invitations.flatMap(({ whatsappDeliveries }) =>
+      whatsappDeliveries?.filter(d => d.status === 'FAILED').map(d => d.id) ?? []);
+    const retrying = new Set(failed.length ? (await this.prisma.backgroundJob.findMany({
+      where: { id: { in: failed }, status: { in: ['PENDING', 'RUNNING'] } }, select: { id: true },
+    })).map(job => job.id) : []);
     const items = invitations.map(({ guest, whatsappDeliveries, ...invitation }) => {
       const delivery = whatsappDeliveries?.[0];
+      const status = delivery && retrying.has(delivery.id) ? 'SENDING' : delivery?.status;
       return {
         ...invitation,
         guest: guest && { id: guest.id, fullName: guest.fullName, email: guest.email },
-        whatsappStatus: delivery && delivery.recipient === guest?.whatsappNumber ? delivery.status : null,
+        whatsappStatus: delivery && delivery.recipient === guest?.whatsappNumber ? status : null,
       };
     });
     return {
