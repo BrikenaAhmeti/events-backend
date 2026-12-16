@@ -49,11 +49,11 @@ export class WhatsAppCloudClient {
 
   sendReply(
     delivery: { id: string; senderId: string; recipient: string },
-    reply: { messageId: string; body: string; userId?: string },
+    reply: { messageId?: string; body: string; userId?: string },
   ) {
     return this.send(delivery, {
       ...(reply.userId ? { recipient: reply.userId } : { to: delivery.recipient }),
-      context: { message_id: reply.messageId },
+      ...(reply.messageId && { context: { message_id: reply.messageId } }),
       type: 'text',
       text: { body: reply.body, preview_url: false },
     });

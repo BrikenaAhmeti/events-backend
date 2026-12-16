@@ -1,5 +1,5 @@
 import { scheduleChanges } from '../events/application/guest-event-updates';
-import { invitationTemplateBody, updateTemplateBody } from './whatsapp-templates';
+import { chatUpdateText, invitationTemplateBody, updateTemplateBody } from './whatsapp-templates';
 
 describe('WhatsApp template values', () => {
   const event = {
@@ -81,6 +81,17 @@ describe('WhatsApp template values', () => {
     expect(updateTemplateBody('Avery', event, changes)[3]).toBe(
       'Dinner now starts on Wednesday, 12 May 2027 at 19:00 (Europe/Athens). The location for Dinner is no longer listed.',
     );
+  });
+
+  it('includes multiple changes in an active conversation beyond the template length', () => {
+    const changes = Array.from({ length: 18 }, (_, index) => {
+      const session = { ...dinner, title: `Session ${index + 1}` };
+      return scheduleChanges(session, { ...session, location: 'North Pavilion' }, event.timezone)[0];
+    });
+    const message = chatUpdateText('**Forum**', changes);
+    expect(message).toContain('Session 18 has moved to North Pavilion.');
+    expect(message).not.toMatch(/\*|Cedar Hall/);
+    expect(updateTemplateBody('Avery', event, changes)[3].length).toBeLessThanOrEqual(490);
   });
 
   it('finds the changed field in updates queued before field details were added', () => {

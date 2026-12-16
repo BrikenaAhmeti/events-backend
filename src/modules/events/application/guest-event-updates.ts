@@ -1,15 +1,9 @@
 import type { Event, Prisma, ScheduleItem } from '@prisma/client';
 import type { OutboxService } from '../../../infrastructure/jobs/outbox.service';
-import { GUEST_EVENT_UPDATE_ACTION } from '../../../common/events/guest-event-update';
+import { GUEST_EVENT_UPDATE_ACTION, type GuestEventChange, type ScheduleUpdateField } from '../../../common/events/guest-event-update';
 import { queueWhatsAppEventUpdates } from '../../whatsapp/whatsapp-jobs';
 
-export type ScheduleUpdateField = 'title' | 'startAt' | 'endAt' | 'location' | 'description' | 'category';
-export type GuestEventChange = {
-  label: string;
-  before: string | null;
-  after: string | null;
-  scheduleFields?: Partial<Record<ScheduleUpdateField, string | null>>;
-};
+export type { GuestEventChange } from '../../../common/events/guest-event-update';
 type EventDetails = Pick<Event,
   'name' | 'category' | 'description' | 'destination' | 'venue' | 'venueAddress' |
   'venueDetails' | 'restroomInformation' | 'accessibilityInformation' | 'parkingInformation' |
@@ -73,7 +67,7 @@ export function eventFactChanges(before: Fact[], after: Fact[]): GuestEventChang
   });
 }
 
-type ScheduleDetails = Pick<ScheduleItem, 'title' | 'description' | 'startAt' | 'endAt' | 'location' | 'category' | 'visibility'>;
+type ScheduleDetails = Pick<ScheduleItem, 'title' | 'description' | 'startAt' | 'endAt' | 'location' | 'category' | 'visibility'> & { id?: string };
 export function scheduleChanges(
   before: ScheduleDetails | null, after: ScheduleDetails | null, timezone: string | null,
   updatedTimezone = timezone,
@@ -101,7 +95,11 @@ export function scheduleChanges(
   const previous = summary(previousFields);
   const current = summary(currentFields);
   if (!previous && !current) return [];
-  const change = { label: `Schedule: ${(sharedAfter ?? sharedBefore)!.title}`, before: previous, after: current };
+  const item = (sharedAfter ?? sharedBefore)!;
+  const change = {
+    label: `Schedule: ${item.title}`, before: previous, after: current,
+    ...(item.id && { scheduleId: item.id }),
+  };
   if (!previousFields || !currentFields) return [change];
 
   const scheduleFields = Object.fromEntries((Object.keys(currentFields) as ScheduleUpdateField[])

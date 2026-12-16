@@ -10,15 +10,9 @@ import { TokenService } from '../../../common/security/token.service';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { guestNamesMatch } from './guest-names-match';
 import { GuestAccessWindowService } from './guest-access-window.service';
-import { GUEST_EVENT_UPDATE_ACTION, guestEventUpdateSummary } from '../../../common/events/guest-event-update';
-
-const guestUpdateFields = { id: true, createdAt: true, metadata: true } as const;
-const latestGuestUpdate = {
-  where: { action: GUEST_EVENT_UPDATE_ACTION },
-  orderBy: [{ createdAt: 'desc' as const }, { id: 'desc' as const }],
-  take: 1,
-  select: guestUpdateFields,
-};
+import {
+  GUEST_EVENT_UPDATE_ACTION, guestEventUpdateSummary, guestUpdateFields, latestGuestUpdate, summarizeGuestUpdates,
+} from '../../../common/events/guest-event-update';
 
 export const identifyGuestSchema = z.object({
   fullName: z.string().trim().min(2).max(200),
@@ -161,7 +155,6 @@ export class GuestAccessService {
         schedule: {
           where: { visibility: 'SHARED' },
           orderBy: { startAt: 'asc' },
-          take: 50,
           select: {
             id: true,
             title: true,
@@ -240,16 +233,7 @@ export class GuestAccessService {
       select: guestUpdateFields,
       take: 50,
     });
-    const updates = records.flatMap((record) => {
-      const summary = guestEventUpdateSummary(record);
-      return summary ? [summary] : [];
-    });
-    const lastUpdate = updates.at(-1);
-    if (!lastUpdate) return { latestUpdate };
-    return { latestUpdate: {
-      ...lastUpdate,
-      fields: [...new Set(updates.flatMap(({ fields }) => fields))],
-    } };
+    return { latestUpdate: summarizeGuestUpdates(records) ?? latestUpdate };
   }
 
   private async createSession(

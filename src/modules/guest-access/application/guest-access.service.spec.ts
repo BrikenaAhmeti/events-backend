@@ -62,7 +62,8 @@ describe('GuestAccessService invitation security', () => {
     const findFirst = vi.fn().mockResolvedValue(event);
     const service = new GuestAccessService({ event: { findFirst } } as unknown as PrismaService,
       new TokenService(), new RateLimitService(), {} as ConfigService<Environment, true>, new GuestAccessWindowService());
-    const summary = { id: 'update-a', createdAt, eventName: 'Leadership Forum', fields: ['Venue'] };
+    const summary = { id: 'update-a', createdAt, eventName: 'Leadership Forum', fields: ['Venue'],
+      details: [{ key: 'Venue', label: 'Venue', text: 'The venue is now New hall.' }] };
 
     await expect(service.guestEventUpdates(event.id, 'guest-a')).resolves.toEqual({ latestUpdate: summary });
     const details = await service.guestEvent(event.id, 'guest-a');
@@ -114,6 +115,10 @@ describe('GuestAccessService invitation security', () => {
 
     await expect(service.guestEventUpdates('event-a', 'guest-a', baseline.id)).resolves.toEqual({ latestUpdate: {
       id: venue.id, createdAt, eventName: 'Leadership Forum', fields: ['Dress Code', 'Venue'],
+      details: [
+        { key: 'Dress Code', label: 'Dress Code', text: null },
+        { key: 'Venue', label: 'Venue', text: 'The venue is now New hall.' },
+      ],
     } });
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: {
       eventId: 'event-a', action: 'GUEST_EVENT_UPDATED', OR: [

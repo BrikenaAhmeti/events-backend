@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import type { ConversationType } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { latestGuestUpdate } from '../../../common/events/guest-event-update';
+import { guestUpdates } from './guest-updates';
 import { ApplicationError } from '../../../common/errors/application.error';
 import { FieldEncryptionService } from '../../../common/security/field-encryption.service';
 import type { AuthenticatedActor, GuestActor } from '../../../common/types/request.types';
@@ -253,7 +255,11 @@ export class ConciergeService {
       status: 'PROCESSING',
     });
     try {
-      const [embedding] = await this.ai.embed([input.question]);
+      const updates = language ? guestUpdates(input.event.auditLogs ?? []) : undefined;
+      const notice = updates?.answer(input.question);
+      const direct = notice && !this.containsGuestRosterData(notice) &&
+        !this.mentionsOtherGuest(notice, input.otherGuestIdentifiers) ? notice : undefined;
+      const [embedding] = direct ? [] : await this.ai.embed([input.question]);
       const semantic = embedding
         ? await this.knowledge.semanticSearch(input.event.id, embedding)
         : [];
@@ -263,7 +269,8 @@ export class ConciergeService {
           eventName: input.event.name,
           timezone: input.event.timezone ?? 'UTC',
           structuredContext: this.withoutOtherGuests(
-            this.structuredContext(input.event, input.question, language ? language.detected ?? 'auto' : undefined), input.otherGuestIdentifiers,
+            this.structuredContext(input.event, input.question, language ? language.detected ?? 'auto' : undefined, updates?.context),
+            input.otherGuestIdentifiers,
             input.audience === 'GUEST',
             [input.event.organizerEmail, ...input.event.contacts.map(({ email }) => email)].filter((value): value is string => Boolean(value)),
           ),
@@ -280,7 +287,7 @@ export class ConciergeService {
           responseLanguage: languageName(language?.detected) ?? undefined,
           fallbackLanguage: languageName(language?.current) ?? undefined,
         };
-      const response = input.audience === 'GUEST'
+      const response = direct ? { answer: direct, language: 'en', usage: {} } : input.audience === 'GUEST'
         ? await this.ai.answer(context)
         : await this.ai.answerStream(context, (delta) =>
             this.publish(input, { type: 'delta', messageId: responseMessageId, delta }),
@@ -353,6 +360,7 @@ export class ConciergeService {
     const event = await this.prisma.event.findUnique({
       where: { id: eventId },
       include: {
+        auditLogs: guest ? { ...latestGuestUpdate, take: 10 } : false,
         schedule: { ...(guest ? { where: { visibility: 'SHARED' } } : {}), orderBy: { startAt: 'asc' }, take: 100 },
         facts: { take: 200 },
         contacts: { take: 50 },
@@ -531,6 +539,7 @@ export class ConciergeService {
     event: Awaited<ReturnType<ConciergeService['loadEvent']>>,
     question: string,
     language?: string,
+    updates?: string,
   ): string {
     const terms = question
       .toLowerCase()
@@ -573,6 +582,7 @@ export class ConciergeService {
     }).format(new Date());
     return [
       `Event: ${event.name}`,
+      ...(updates ? [updates] : []),
       `Description: ${event.description ?? 'Not provided'}`,
       `Destination: ${event.destination ?? 'Not provided'}`,
       `Venue: ${event.venue ?? 'Not provided'}`,

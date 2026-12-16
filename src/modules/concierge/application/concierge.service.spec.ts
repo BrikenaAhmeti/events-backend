@@ -424,6 +424,10 @@ describe('ConciergeService streaming', () => {
     expect(findEvent).toHaveBeenCalledWith({
       where: { id: actor.eventId },
       include: {
+        auditLogs: {
+          where: { action: 'GUEST_EVENT_UPDATED' }, take: 10,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { id: true, createdAt: true, metadata: true },
+        },
         schedule: { where: { visibility: 'SHARED' }, orderBy: { startAt: 'asc' }, take: 100 },
         facts: { take: 200 }, contacts: { take: 50 }, locations: { take: 50 },
       },

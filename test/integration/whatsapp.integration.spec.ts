@@ -11,6 +11,9 @@ import type { AiProvider } from '../../src/infrastructure/openai/ai.provider';
 import { ConciergeService } from '../../src/modules/concierge/application/concierge.service';
 import { CancelEventHandler, UpdateEventDetailsHandler } from '../../src/modules/events/application/event.handlers';
 import { CancelEventCommand, UpdateEventDetailsCommand } from '../../src/modules/events/application/event.messages';
+import { ScheduleItemsService } from '../../src/modules/events/application/schedule-items.service';
+import { GuestAccessService } from '../../src/modules/guest-access/application/guest-access.service';
+import { TokenService } from '../../src/common/security/token.service';
 import { EventCompletenessService } from '../../src/modules/events/domain/event-completeness.service';
 import { EventLifecycleService } from '../../src/modules/events/domain/event-lifecycle.service';
 import { EventMutationPolicyService } from '../../src/modules/events/domain/event-mutation-policy.service';
@@ -140,7 +143,8 @@ describe.skipIf(!databaseUrl)('WhatsApp guest delivery on a scratch database', (
         .toEqual(new Date(newEnd.getTime() + 4 * 3_600_000));
       await outbox.dispatchBatch();
       await expect(worker.tick()).resolves.toBe(true);
-      expect(deliveries[2]).toMatchObject({ to: recipient, template: { name: 'feliam_event_update_v2' } });
+      expect(deliveries[2]).toMatchObject({ to: recipient, type: 'text' });
+      expect(deliveries[2]).not.toHaveProperty('context');
       expect(JSON.stringify(deliveries[2])).toContain('The venue is now West Hall.');
 
       // The guest can open a particular invitation or start by typing a question.
@@ -185,6 +189,49 @@ describe.skipIf(!databaseUrl)('WhatsApp guest delivery on a scratch database', (
       await sendInbound('I’m asking about the B Festival toilets?', 'wamid.named2');
       expect(reply.mock.calls.at(-1)?.[0]).toMatchObject({ eventName: second.name });
 
+      // A shared edit in a different event from the last chat is visible on
+      // the web and in WhatsApp. Unquoted follow-ups must use that event.
+      const schedule = new ScheduleItemsService(prisma, policy, outbox);
+      const web = new GuestAccessService(prisma, new TokenService(), new RateLimitService(), config, access);
+      const session = await prisma.scheduleItem.create({ data: {
+        eventId: event.id, title: 'Dinner', startAt: event.startAt!, location: 'Old Hall',
+      } });
+      await prisma.invitation.updateMany({ where: { guestId: guest.id }, data: { status: 'SENT', sentAt: new Date() } });
+      const edited = await schedule.update(actor, 'move-dinner', event.id, session.id, { location: 'River Lounge' });
+      expect(edited.guestUpdateEmailsQueued).toBe(1);
+      await outbox.dispatchBatch();
+      await expect(worker.tick()).resolves.toBe(true);
+      const announcement = 'Dinner has moved to River Lounge.';
+      expect(latest()).toContain(announcement);
+      expect(latest()).toContain(event.name);
+      const webUpdate = (await web.guestEvent(event.id, guest.id)).latestUpdate;
+      expect(webUpdate?.details[0].text).toBe(announcement);
+      expect(JSON.stringify(webUpdate)).not.toContain('Old Hall');
+      await sendInbound('What changed?', 'wamid.update-question');
+      expect(latest()).toBe(announcement);
+      const webAnswer = await concierge.askGuest({ eventId: event.id, guestId: guest.id }, 'Any schedule updates?', 'web-ask');
+      expect(webAnswer.message.content).toBe(announcement);
+      const webHistory = await concierge.historyGuest({ eventId: event.id, guestId: guest.id, sessionId: 'test' });
+      expect(webHistory.messages.at(-1)?.content).toBe(announcement);
+
+      // No service window for this event. An approved template is required.
+      const outside = await prisma.scheduleItem.create({ data: {
+        eventId: second.id, title: 'Registration', startAt: second.startAt!, location: 'East gate',
+      } });
+      const recentReply = await prisma.whatsAppDelivery.findFirstOrThrow({ where: { kind: WHATSAPP_REPLY, senderId,
+        invitation: { is: { eventId: second.id } } }, orderBy: { createdAt: 'desc' } });
+      // A delayed response to an old inbound message does not reopen the window.
+      await prisma.backgroundJob.update({ where: { id: recentReply.id },
+        data: { payload: { senderId, timestamp: Date.now() - 25 * 3_600_000 } } });
+      await schedule.update(actor, 'doors-move', second.id, outside.id, { location: 'North gate' });
+      await outbox.dispatchBatch();
+      await expect(worker.tick()).resolves.toBe(true);
+      expect(deliveries.at(-1)).toMatchObject({ to: recipient, template: { name: 'feliam_event_update_v2' } });
+      expect(JSON.stringify(deliveries.at(-1))).toContain('Registration has moved to North gate.');
+      const quoteId = messageIdFor(deliveries.length);
+      await sendInbound('What changed?', 'wamid.quoted-update', quoteId);
+      expect(latest()).toBe('Registration has moved to North gate.');
+
       await sendInbound('Where are both events?', 'wamid.both');
       expect(latest()).toContain('Riverside Forum');
       expect(latest()).toContain('B Festival');
@@ -209,6 +256,12 @@ describe.skipIf(!databaseUrl)('WhatsApp guest delivery on a scratch database', (
       const original = 'When do the doors open?';
       await sendInbound(original, 'wamid.five');
       expect(latest()).toContain('5. Conference 5');
+      // An update between the chooser and a numeric answer cannot change
+      // the original numbering, discard the question or change its recipients.
+      await schedule.update(actor, 'move-again', event.id, session.id, { location: 'Terrace' });
+      await outbox.dispatchBatch();
+      await expect(worker.tick()).resolves.toBe(true);
+      expect(latest()).toContain('Dinner has moved to Terrace.');
       const beforeMulti = reply.mock.calls.length;
       await sendInbound('1, 3, 5', 'wamid.choose-three');
       expect(reply).toHaveBeenCalledTimes(beforeMulti + 3);

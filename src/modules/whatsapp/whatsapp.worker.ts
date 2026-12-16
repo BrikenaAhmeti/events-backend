@@ -20,7 +20,7 @@ import {
 } from './whatsapp-jobs';
 import { chatCommand, eventLabel, eventSelection, notices, replyParts } from './whatsapp-chat';
 import { whatsappText } from './whatsapp-text';
-import { invitationTemplateBody, updateTemplateBody } from './whatsapp-templates';
+import { chatUpdateText, invitationTemplateBody, updateTemplateBody } from './whatsapp-templates';
 
 type PendingChat = { language: string; choices?: string[]; selected?: string[]; sharedEventId?: string; question?: string };
 const replyWindowMs = 24 * 60 * 60 * 1000;
@@ -101,11 +101,11 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
     if ('encryptedText' in payload) {
       await this.reply(job, sender, payload);
     } else if (!sender.recipients || sender.recipients.has(payload.recipient)) {
-      await this.sendTemplate(job, payload);
+      await this.sendNotification(job, payload);
     }
   }
 
-  private async sendTemplate(job: BackgroundJob, payload: WhatsAppInvitationJob | WhatsAppUpdateJob) {
+  private async sendNotification(job: BackgroundJob, payload: WhatsAppInvitationJob | WhatsAppUpdateJob) {
     const update = 'changes' in payload ? payload : null;
     const invitation = await this.loadInvitation(payload.invitationId);
     if (!invitation?.guest || !this.canNotify(invitation, payload.recipient, update?.cancelled ?? false)) return;
@@ -129,8 +129,14 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
       if (!priorInvitation) return;
       if (priorInvitation.status === 'SENDING') throw new Error('WhatsAppInvitationAwaitingConfirmation');
     } else if (priorInvitation) return;
+    const inChat = update && !update.cancelled && await this.hasOpenChat(payload);
     const current = await this.loadInvitation(invitation.id);
     if (!current?.guest || !this.canNotify(current, payload.recipient, update?.cancelled ?? false)) return;
+    if (inChat && update) {
+      // A standalone notice should not quote an unrelated guest question.
+      const body = chatUpdateText(current.event.name, update.changes);
+      return this.deliver(delivery, () => this.cloud.sendReply(delivery, { body }));
+    }
     const name = this.config.get(update ? 'WHATSAPP_UPDATE_TEMPLATE' : 'WHATSAPP_INVITATION_TEMPLATE', { infer: true });
     const guestName = current.guest.firstName?.trim() || current.guest.fullName;
     const body = update
@@ -139,6 +145,24 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
     await this.deliver(delivery, () => this.cloud.sendTemplate(delivery, {
       name, body, invitation: !update,
     }));
+  }
+
+  private async hasOpenChat({ invitationId, senderId, recipient }: WhatsAppInvitationJob) {
+    // An outbound invitation, delivery receipt or late retry never starts the
+    // service window. Use the signed inbound timestamp from this chat's job.
+    const last = await this.prisma.whatsAppDelivery.findFirst({
+      where: {
+        invitationId, senderId, recipient, kind: { in: [WHATSAPP_REPLY, sharedReply] },
+        status: { in: acceptedWhatsAppStatuses }, createdAt: { gt: new Date(Date.now() - replyWindowMs) },
+      },
+      orderBy: { createdAt: 'desc' }, select: { id: true },
+    });
+    if (!last) return false;
+    const job = await this.prisma.backgroundJob.findUnique({ where: { id: last.id }, select: { type: true, payload: true } });
+    if (job?.type !== WHATSAPP_REPLY) return false;
+    const message = job.payload as WhatsAppReplyJob;
+    const age = Date.now() - message.timestamp;
+    return message.senderId === senderId && age >= 0 && age < replyWindowMs - 60_000;
   }
 
   private loadInvitation(id: string) {
@@ -218,12 +242,18 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
         invitations: { where: matchingInvitation, orderBy: { createdAt: 'desc' }, select: { id: true } },
       },
     });
+    const options = [...new Map(guests.map(({ event }) => [event.id, event])).values()];
+    // An update can establish the context for a follow-up, but must never
+    // interrupt a numbered event choice or replace the question being resumed.
+    const selecting = command === 'start' || eventSelection(text, options, options.map(option => option.id))?.choiceOnly;
     const [quote, last] = await Promise.all([
       message.quotedId ? this.prisma.whatsAppDelivery.findFirst({
         where: { ...identity, messageId: message.quotedId }, select: { id: true, invitationId: true, kind: true },
       }) : null,
       this.prisma.whatsAppDelivery.findFirst({
-        where: { ...identity, kind: { in: [WHATSAPP_REPLY, sharedReply, WHATSAPP_INVITATION] },
+        where: { ...identity, kind: { in: [
+          WHATSAPP_REPLY, sharedReply, WHATSAPP_INVITATION, ...(selecting ? [] : [WHATSAPP_EVENT_UPDATE]),
+        ] },
           createdAt: { gt: new Date(Date.now() - replyWindowMs) } },
         orderBy: { createdAt: 'desc' }, select: { id: true, invitationId: true, kind: true },
       }),
@@ -231,7 +261,6 @@ export class WhatsAppWorker implements OnModuleInit, OnModuleDestroy {
     const support = this.config.get('EMAIL_REPLY_TO', { infer: true });
     const previous = last?.kind !== WHATSAPP_INVITATION ? last : null;
     const pending = previous && !previous.invitationId ? await this.pendingChat(previous.id) : undefined;
-    const options = [...new Map(guests.map(({ event }) => [event.id, event])).values()];
     const choice = eventSelection(text, options, pending?.choices);
     if (pending && (choice?.choiceOnly || !detected)) language = pending.language;
     const remember = async (state: PendingChat) => {
